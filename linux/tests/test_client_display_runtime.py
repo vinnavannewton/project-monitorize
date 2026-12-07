@@ -374,6 +374,58 @@ class ClientDisplayLifecycleTest(ClientDisplayRuntimeTest):
                 with patch('monitorize.desktop.client_display_runtime.get_sunshine_config_dir', return_value=self.temp.name):
                     self.assertEqual(ClientDisplayRuntime._startup_status(self.runtime, slot)[0], 'ready')
 
+    def test_native_gnome_prepares_layout_before_capture_and_never_at_first_frame(self):
+        from unittest.mock import Mock, call
+        from PyQt6.QtCore import QTimer
+        slot = self.runtime.slots[1]
+        slot.config.update(de='gnome', virtual_display_creator='native', display_behavior='virtual_only')
+        slot.owner, slot.request_id = 'alice', 'one'
+        slot.requested = (2560, 1440, 60)
+        slot.deadline = QTimer()
+        self.runtime.guardian = Mock()
+        guardian = self.runtime.guardian
+        self.runtime._ready(slot, dict(name='Meta-0', node_id=75, offset_x=7920))
+        self.assertEqual(guardian.command.call_args_list, [call('ready', slot=1, name='Meta-0'), call('stream', slot=1, active=True)])
+        self.assertEqual((slot.target['offset_x'], slot.target['offset_y']), (0, 0))
+        self.assertTrue(slot.deadline.isActive())
+        result = self.exchange(self.request(operation='stream_ready'))
+        self.assertTrue(result['ok'])
+        self.assertFalse(result['layout_changed'])
+        self.assertFalse(slot.deadline.isActive())
+        self.assertEqual(guardian.command.call_count, 2)
+        self.assertTrue(self.exchange(self.request(operation='stream_stopped'))['ok'])
+        self.assertFalse(slot.native_layout_prepared)
+        self.assertTrue(self.exchange(self.request(request_id='resume', width=2560, height=1440, fps=60))['ok'])
+        self.assertEqual(guardian.command.call_args_list[-2:], [call('stream', slot=1, active=False), call('stream', slot=1, active=True)])
+        result = self.exchange(self.request(operation='stream_ready', request_id='resume'))
+        self.assertTrue(result['ok'])
+        self.assertFalse(result['layout_changed'])
+        self.assertEqual(guardian.command.call_count, 4)
+
+    def test_native_gnome_first_frame_without_preparation_is_rejected(self):
+        from unittest.mock import Mock
+        slot = self.runtime.slots[1]
+        slot.config.update(de='gnome', virtual_display_creator='native', display_behavior='virtual_only')
+        slot.owner, slot.request_id = 'alice', 'one'
+        slot.target = {'output_name':'Meta-0', 'capture':'pipewire_node'}
+        self.runtime.guardian = Mock()
+        self.assertFalse(self.exchange(self.request(operation='stream_ready'))['ok'])
+        self.runtime.guardian.command.assert_not_called()
+
+    def test_native_gnome_abandoned_prepared_launch_recycles(self):
+        from unittest.mock import Mock
+        from PyQt6.QtCore import QTimer
+        slot = self.runtime.slots[1]
+        slot.config.update(de='gnome', virtual_display_creator='native', display_behavior='virtual_only')
+        slot.owner, slot.request_id = 'alice', 'one'
+        slot.requested = (2560, 1440, 60)
+        slot.deadline = QTimer()
+        self.runtime.guardian = Mock()
+        self.runtime._ready(slot, dict(name='Meta-0', node_id=75))
+        with patch.object(self.runtime, 'restart_slot') as restart:
+            slot.deadline.timeout.emit()
+            restart.assert_called_once_with(1)
+
     def test_native_kde_accepts_verified_cvt_mode_for_virtual_only(self):
         from PyQt6.QtCore import QTimer
         slot = self.runtime.slots[1]

@@ -42,8 +42,8 @@ def layout_supported(desktop):
 def guarded_holder_supported(desktop, creator):
     if os.environ.get('XDG_SESSION_TYPE', '').lower() == 'x11':
         return creator == 'vkms'
-    return (desktop in ('kde', 'hyprland') and creator in ('native', 'vkms')
-            or desktop in ('gnome', 'niri') and creator == 'vkms')
+    return (desktop in ('kde', 'hyprland', 'gnome') and creator in ('native', 'vkms')
+            or desktop == 'niri' and creator == 'vkms')
 
 
 class KdeLayout:

@@ -225,7 +225,7 @@ class CapabilityTests(unittest.TestCase):
             for desktop in ('kde','gnome','hyprland'):
                 self.assertEqual(layout_modes(desktop),('extend','primary','virtual_only'))
             self.assertTrue(guarded_holder_supported('hyprland','native'));self.assertTrue(guarded_holder_supported('hyprland','vkms'))
-            self.assertFalse(guarded_holder_supported('gnome','native'))
+            self.assertTrue(guarded_holder_supported('gnome','native'))
 
     def test_missing_tools_flatpak_and_xwayland_are_not_enabled(self):
         with patch.dict(os.environ,{'XDG_SESSION_TYPE':'wayland','DISPLAY':':0'},clear=True),patch('shutil.which',return_value='/bin/tool'),patch('os.path.isfile',return_value=False):

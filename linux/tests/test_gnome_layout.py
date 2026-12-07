@@ -2,6 +2,7 @@ import copy
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 from monitorize.platform.gnome_layout import GnomeLayout
 from monitorize.platform.session_layout import LayoutTransaction
 
@@ -85,3 +86,116 @@ class LayoutTests(unittest.TestCase):
             self.transaction.stream(1,True)
         self.assertTrue(self.layout.outputs()[0]['enabled'])
         self.assertEqual(self.layout.outputs()[0]['priority'],1)
+
+
+class NativeLayoutTests(LayoutTests):
+    def setUp(self):
+        super().setUp()
+        virtual = self.mutter.monitors[1]
+        self.mutter.monitors[1] = (('Meta-0', 'MetaVendor', 'Virtual remote monitor', '0x000001'), virtual[1], virtual[2])
+        self.mutter.logical[1][5][:] = [self.mutter.monitors[1][0]]
+        self.mutter.power = 0
+        self.mutter.power_calls = []
+        self.mutter.physical_off = False
+        def get(_interface, key, **kwargs):
+            return self.mutter.power if key == 'PowerSaveMode' else self.mutter.allowed
+        def set_property(_interface, key, value, **kwargs):
+            self.assertEqual(key, 'PowerSaveMode')
+            self.mutter.power = int(value)
+            self.mutter.power_calls.append(int(value))
+            if int(value) == 3:
+                self.mutter.physical_off = True
+        self.mutter.Get = get
+        self.mutter.Set = set_property
+        off = patch.object(self.layout, '_physical_outputs_off', side_effect=lambda names: self.mutter.physical_off)
+        off.start(); self.addCleanup(off.stop)
+        delay = patch('monitorize.platform.gnome_layout.time.sleep')
+        delay.start(); self.addCleanup(delay.stop)
+
+    def attach(self):
+        self.transaction.reserve(1, ('Meta-0',))
+        self.transaction.ready(1, 'Meta-0')
+
+    def test_virtual_only_and_guardian_restore_original_scale_primary(self):
+        self.attach(); self.transaction.stream(1, True)
+        self.assertEqual([o['name'] for o in self.layout.outputs() if o['enabled']], ['Meta-0'])
+        self.assertEqual(self.mutter.power_calls, [3, 0])
+        self.assertTrue(self.mutter.physical_off)
+        self.transaction.release(1)
+        self.assertTrue(self.layout.outputs()[0]['enabled'])
+        self.assertEqual(self.layout.outputs()[0]['priority'], 1)
+        self.assertEqual(self.layout.outputs()[0]['scale'], 1.25)
+        self.assertTrue(all(call[0] == 1 for call in self.mutter.calls))
+
+    def test_no_power_cycle_if_scanout_already_off(self):
+        self.mutter.physical_off = True
+        self.attach(); self.transaction.stream(1, True)
+        self.assertEqual(self.mutter.power_calls, [])
+
+    def test_primary_retains_physical(self):
+        self.transaction.mode = 'primary'
+        self.attach(); self.transaction.stream(1, True)
+        self.assertTrue(self.layout.outputs()[0]['enabled'])
+        self.assertEqual(self.layout.outputs()[1]['priority'], 1)
+        self.assertEqual(self.mutter.power_calls, [])
+
+    def test_cycle_failure_restores_physical_layout(self):
+        self.attach()
+        self.layout._physical_outputs_off.side_effect = lambda names: False
+        with self.assertRaisesRegex(RuntimeError, 'remain active'):
+            self.transaction.stream(1, True)
+        self.assertEqual(self.mutter.power_calls, [3, 0])
+        self.assertTrue(self.layout.outputs()[0]['enabled'])
+        self.assertEqual(self.layout.outputs()[0]['priority'], 1)
+
+    def test_power_on_attempted_on_power_off_error(self):
+        self.attach()
+        original = self.mutter.Set
+        def fail_off(interface, key, value, **kwargs):
+            original(interface, key, value, **kwargs)
+            if int(value) == 3:
+                raise RuntimeError('power-off error')
+        self.mutter.Set = fail_off
+        with self.assertRaisesRegex(RuntimeError, 'power-off error'):
+            self.transaction.stream(1, True)
+        self.assertEqual(self.mutter.power_calls, [3, 0])
+        self.assertTrue(self.layout.outputs()[0]['enabled'])
+
+    def test_invalid_saved_scale_cannot_remove_virtual(self):
+        self.attach(); self.transaction.stream(1, True)
+        self.transaction.snapshot[0]['layout_group']['scale'] = 9
+        with self.assertRaisesRegex(RuntimeError, 'scale'):
+            self.transaction.release(1)
+        self.assertEqual([o['name'] for o in self.layout.outputs() if o['enabled']], ['Meta-0'])
+
+    def test_recovery_restores_power_after_interrupted_cycle(self):
+        self.attach(); self.transaction.stream(1, True)
+        self.mutter.power = 3
+        LayoutTransaction(self.layout, self.transaction.journal, 'primary').recover()
+        self.assertEqual(self.mutter.power, 0)
+        self.assertTrue(self.layout.outputs()[0]['enabled'])
+        self.assertEqual(self.layout.outputs()[0]['priority'], 1)
+
+    def test_repeated_restore_is_noop_if_geometry_already_restored(self):
+        self.attach(); self.transaction.stream(1, True)
+        self.transaction.prepare_release(1)
+        count = len(self.mutter.calls)
+        self.transaction.release(1)
+        self.assertEqual(len(self.mutter.calls), count)
+
+    def test_stale_serial_uses_fresh_state(self):
+        self.attach()
+        class Stale(RuntimeError):
+            def get_dbus_name(self):
+                return 'org.freedesktop.DBus.Error.AccessDenied'
+        original = self.mutter.ApplyMonitorsConfig
+        attempts = []
+        def stale_twice(serial, *args, **kwargs):
+            attempts.append(int(serial))
+            if len(attempts) <= 2:
+                self.mutter.serial += 1
+                raise Stale('The requested configuration is based on stale information')
+            return original(serial, *args, **kwargs)
+        self.mutter.ApplyMonitorsConfig = stale_twice
+        self.transaction.stream(1, True)
+        self.assertEqual(attempts, [1, 2, 3])
