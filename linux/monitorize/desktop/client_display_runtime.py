@@ -68,6 +68,7 @@ class ClientSlot:
     permanent_failure: bool = False
     ended_requests: list = field(default_factory=list)
     preparation_error: str = ''
+    native_layout_prepared: bool = False
 
 
 class ClientDisplayRuntime(QObject):
@@ -195,6 +196,9 @@ class ClientDisplayRuntime(QObject):
 
     def start_manual_slot(self, instance, config):
         """Prepare a fixed-mode card alongside client-controlled listeners."""
+        if self._native_virtual_only(config):
+            self.error = 'Native GNOME virtual-only requires an authenticated client launch.'
+            return False
         if not self._validate_layout(config, instance):
             return False
         if not self._check_capture_setup(instance, config):
@@ -240,15 +244,41 @@ class ClientDisplayRuntime(QObject):
         self.changed.emit()
         return True
 
+    @staticmethod
+    def _native_virtual_only(config):
+        return (config.get('de') == 'gnome'
+                and config.get('virtual_display_creator', 'native') == 'native'
+                and config.get('display_behavior') == 'virtual_only')
+
+    def _prepare_native_layout(self, slot):
+        # The engine's first-frame callback holds an encoded packet while it
+        # waits for our reply. Reconfiguring capture there can invalidate it.
+        # Do the native GNOME modeset before /launch or /resume binds capture.
+        if not self.guardian or slot.target.get('capture') != 'pipewire_node':
+            raise RuntimeError('Native GNOME virtual-only needs a guarded PipeWire target.')
+        if not slot.native_layout_prepared:
+            self.guardian.command('stream', slot=slot.instance, active=True)
+            slot.native_layout_prepared = True
+        slot.target.update(offset_x=0, offset_y=0)
+        if slot.deadline:
+            slot.deadline.stop()
+            slot.deadline.deleteLater()
+        # Fail closed if a prepared launch never supplies a usable frame.
+        slot.deadline = QTimer(self)
+        slot.deadline.setSingleShot(True)
+        slot.deadline.timeout.connect(lambda: self.restart_slot(slot.instance))
+        slot.deadline.start(30000)
+
     def _validate_layout(self, config, instance=1):
         from monitorize.platform.session_layout import layout_modes, guarded_holder_supported
         mode = config.get('display_behavior', 'extend')
         if mode not in layout_modes(config.get('de')):
             self.error = 'This display behavior is unavailable for the current display server.'
             return False
-        if mode!='extend' and config.get('de')=='gnome' and config.get('virtual_display_creator','native')!='vkms':
-            self.error='GNOME guarded primary and virtual-only modes currently require VKMS.'
-            return False
+        if mode != 'extend' and config.get('de') == 'gnome' and config.get('virtual_display_creator', 'native') == 'native':
+            if mode != 'virtual_only' or instance != 1 or config.get('capture', 'auto') not in ('auto', 'pipewire_node'):
+                self.error = 'Native GNOME guarded mode currently supports one virtual-only PipeWire display.'
+                return False
         if mode != 'extend' and not guarded_holder_supported(config.get('de'), config.get('virtual_display_creator', 'native')):
             self.error = 'This display behavior requires the VKMS display backend.'
             return False
@@ -497,6 +527,8 @@ class ClientDisplayRuntime(QObject):
                 if slot.grace:
                     slot.grace.stop()
                 if slot.target:
+                    if self._native_virtual_only(slot.config):
+                        self._prepare_native_layout(slot)
                     self._reply(peer, target=slot.target)
                 else:
                     slot.pending.append(peer)
@@ -523,15 +555,25 @@ class ClientDisplayRuntime(QObject):
         elif operation == 'stream_ready':
             if not slot.target:
                 raise ValueError('Display is not ready.')
-            if self.guardian and slot.config.get('display_behavior', 'extend') != 'extend':
+            native_only = self._native_virtual_only(slot.config)
+            if native_only:
+                if not slot.native_layout_prepared:
+                    raise RuntimeError('Native GNOME layout was not prepared before capture.')
+                if slot.deadline:
+                    slot.deadline.stop()
+            elif self.guardian and slot.config.get('display_behavior', 'extend') != 'extend':
                 self.guardian.command('stream', slot=instance, active=True)
             slot.status = 'streaming'
-            self._reply(peer, layout_changed=bool(self.guardian and slot.config.get('display_behavior', 'extend') != 'extend'))
+            self._reply(peer, layout_changed=bool(not native_only and self.guardian and slot.config.get('display_behavior', 'extend') != 'extend'))
         elif operation == 'stream_stopped':
             if not slot.target:
                 raise ValueError('No active display.')
             if self.guardian and slot.config.get('display_behavior', 'extend') != 'extend':
                 self.guardian.command('stream', slot=instance, active=False)
+            if self._native_virtual_only(slot.config):
+                slot.native_layout_prepared = False
+                if slot.deadline:
+                    slot.deadline.stop()
             slot.status = 'reconnecting'
             slot.ended_requests = (slot.ended_requests + [rid])[-32:]
             if slot.grace:
@@ -679,6 +721,8 @@ class ClientDisplayRuntime(QObject):
         if self.guardian and slot.config.get('display_behavior', 'extend') != 'extend':
             self.guardian.command('ready', slot=slot.instance, name=output)
         slot.deadline.stop()
+        if self._native_virtual_only(slot.config):
+            self._prepare_native_layout(slot)
         slot.status = 'ready'
         if slot.manual:
             if not self._claim_instance(slot.instance):
@@ -763,6 +807,7 @@ class ClientDisplayRuntime(QObject):
             self._reply(peer, False, error='Display request cancelled.')
         slot.owner = slot.request_id = ''
         slot.target = {}
+        slot.native_layout_prepared = False
         slot.requested = ()
         slot.healthy_since = 0
         slot.status = 'error' if slot.instance in self.cleanup_blocked else 'stopping' if slot.instance in self.retiring else 'waiting'
