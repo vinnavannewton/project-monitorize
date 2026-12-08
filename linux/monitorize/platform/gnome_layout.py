@@ -127,12 +127,14 @@ class GnomeLayout:
         return (len(identity) == 4 and identity[0].startswith('Meta-')
                 and identity[1] == 'MetaVendor' and identity[2] == 'Virtual remote monitor')
 
-    @staticmethod
-    def _physical_outputs_off(names):
+    DRM_ROOT = Path('/sys/class/drm')
+
+    @classmethod
+    def _physical_outputs_off(cls, names):
         # Refuse ambiguous connector names rather than guessing across GPUs.
         all_off = True
         for name in sorted(names):
-            paths = list(Path('/sys/class/drm').glob('card*-' + name))
+            paths = list(cls.DRM_ROOT.glob('card*-' + name))
             if len(paths) != 1:
                 raise RuntimeError('Cannot verify physical DRM connector: ' + name)
             path = paths[0]

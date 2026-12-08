@@ -136,6 +136,7 @@ class LayoutTransactionTest(unittest.TestCase):
             self.layout.stream(1, True)
         self.assertTrue(self.backend.state[0]['enabled'])
         self.assertEqual(self.backend.state[0]['priority'], 1)
+        self.assertNotIn(1, self.layout.streaming)
 
     def test_new_manager_recovers_saved_journal(self):
         self.layout.stream(1, True)

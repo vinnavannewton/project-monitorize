@@ -212,6 +212,125 @@ class GuardianProtocolTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.layout.journal.exists())
         self.assertFalse(self.guardian.holders)
 
+    async def test_successful_stream_resume_clears_stale_recovery_pending(self):
+        await self.hold()
+        self.assertTrue((await self.command(operation='stream', slot=1, active=True))['ok'])
+        self.assertFalse(self.backend.state[0]['enabled'])
+        # Simulate a transient restore error on disconnect.
+        self.backend.fail_restore = True
+        self.assertFalse((await self.command(operation='stream', slot=1, active=False))['ok'])
+        self.assertTrue(self.guardian.recovery_pending)
+        # Reconnect succeeds before supervise() ticks; supervise() must not clobber the active stream.
+        self.backend.fail_restore = False
+        self.assertTrue((await self.command(operation='stream', slot=1, active=True))['ok'])
+        self.assertFalse(self.guardian.recovery_pending)
+        self.assertFalse(self.backend.state[0]['enabled'])
+        task = asyncio.create_task(self.guardian.supervise())
+        try:
+            await asyncio.sleep(.7)
+            self.assertFalse(self.backend.state[0]['enabled'])
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_failed_stream_start_retry_clears_stale_recovery_pending(self):
+        await self.hold()
+        self.backend.fail_disable = True
+        self.assertFalse((await self.command(operation='stream', slot=1, active=True))['ok'])
+        self.assertTrue(self.guardian.recovery_pending)
+        self.assertNotIn(1, self.layout.streaming)
+        self.backend.fail_disable = False
+        self.assertTrue((await self.command(operation='stream', slot=1, active=True))['ok'])
+        self.assertFalse(self.guardian.recovery_pending)
+        self.assertFalse(self.backend.state[0]['enabled'])
+        task = asyncio.create_task(self.guardian.supervise())
+        try:
+            await asyncio.sleep(.7)
+            self.assertFalse(self.backend.state[0]['enabled'])
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_failed_stream_stop_still_recovers_in_supervise_without_resume(self):
+        await self.hold()
+        self.assertTrue((await self.command(operation='stream', slot=1, active=True))['ok'])
+        self.backend.fail_restore = True
+        self.assertFalse((await self.command(operation='stream', slot=1, active=False))['ok'])
+        self.assertTrue(self.guardian.recovery_pending)
+        self.backend.fail_restore = False
+        task = asyncio.create_task(self.guardian.supervise())
+        try:
+            await asyncio.sleep(.7)
+            self.assertFalse(self.guardian.recovery_pending)
+            self.assertTrue(self.backend.state[0]['enabled'])
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_duplicate_hold_does_not_release_existing_holder(self):
+        await self.hold()
+        process = self.guardian.holders[1]
+        reply = await self.command(operation='hold', slot=1,
+                                   args=['1920', '1080', '60', 'primary', 'kde', 'native'])
+        self.assertFalse(reply['ok'])
+        self.assertNotIn(1, self.guardian.pending_release)
+        self.assertIsNone(process.returncode)
+        self.assertIn(1, self.guardian.holders)
+
+    async def test_failed_spawn_after_reserve_schedules_pending_release(self):
+        async def fail_spawn(*_args):
+            raise RuntimeError('spawn failed')
+        with patch.object(self.guardian, 'spawn_holder', side_effect=fail_spawn):
+            reply = await self.command(operation='hold', slot=1,
+                                       args=['1920', '1080', '60', 'primary', 'kde', 'native'])
+        self.assertFalse(reply['ok'])
+        self.assertIn(1, self.guardian.reserved)
+        self.assertIn(1, self.guardian.pending_release)
+        task = asyncio.create_task(self.guardian.supervise())
+        try:
+            await asyncio.sleep(.7)
+            self.assertNotIn(1, self.guardian.reserved)
+            self.assertNotIn(1, self.guardian.pending_release)
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def test_two_slot_failed_stream_start_recovers_on_retry_and_release(self):
+        await self.hold(1)
+        self.assertTrue((await self.command(operation='stream', slot=1, active=True))['ok'])
+        self.assertFalse(self.backend.state[0]['enabled'])
+        await self.hold(2)
+        # Transient apply failure on slot 2 rolls slot 2 out of streaming and restores physical displays.
+        self.backend.fail_disable = True
+        self.assertFalse((await self.command(operation='stream', slot=2, active=True))['ok'])
+        self.assertEqual(self.layout.streaming, {1})
+        self.assertTrue(self.guardian.recovery_pending)
+        self.assertTrue(self.backend.state[0]['enabled'])
+        # Retry succeeds and clears recovery_pending so supervise() does not clobber active streams.
+        self.backend.fail_disable = False
+        self.assertTrue((await self.command(operation='stream', slot=2, active=True))['ok'])
+        self.assertEqual(self.layout.streaming, {1, 2})
+        self.assertFalse(self.guardian.recovery_pending)
+        self.assertFalse(self.backend.state[0]['enabled'])
+        # Simulate slot 2 failing again and then being released while slot 1 stays streaming.
+        self.assertTrue((await self.command(operation='stream', slot=2, active=False))['ok'])
+        self.backend.fail_disable = True
+        self.assertFalse((await self.command(operation='stream', slot=2, active=True))['ok'])
+        self.assertEqual(self.layout.streaming, {1})
+        self.assertTrue(self.guardian.recovery_pending)
+        self.backend.fail_disable = False
+        await self.guardian.release(2)
+        self.assertEqual(self.layout.streaming, {1})
+        self.assertFalse(self.guardian.recovery_pending)
+        self.assertFalse(self.backend.state[0]['enabled'])
+        task = asyncio.create_task(self.guardian.supervise())
+        try:
+            await asyncio.sleep(.7)
+            self.assertFalse(self.backend.state[0]['enabled'])
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
 
 class DetachedGuardianTest(unittest.TestCase):
     def test_remote_to_local_restart_with_live_gui_waits_for_guardian_lock(self):

@@ -426,6 +426,180 @@ class ClientDisplayLifecycleTest(ClientDisplayRuntimeTest):
             slot.deadline.timeout.emit()
             restart.assert_called_once_with(1)
 
+    def test_native_gnome_prepare_retries_keep_original_deadline_and_never_restart_ready_stream(self):
+        from unittest.mock import Mock
+        from PyQt6.QtCore import QTimer
+        slot = self.runtime.slots[1]
+        slot.config.update(de='gnome', virtual_display_creator='native', display_behavior='virtual_only')
+        slot.owner, slot.request_id = 'alice', 'one'
+        slot.requested = (2560, 1440, 60)
+        slot.deadline = QTimer()
+        self.runtime.guardian = Mock()
+        self.runtime._ready(slot, dict(name='Meta-0', node_id=75))
+        initial_deadline = slot.deadline
+        self.assertTrue(initial_deadline.isActive())
+        # Retry prepare before stream_ready must not reset/replace the deadline.
+        self.assertTrue(self.exchange(self.request(request_id='retry-1', width=2560, height=1440, fps=60))['ok'])
+        self.assertIs(slot.deadline, initial_deadline)
+        self.assertTrue(slot.deadline.isActive())
+        # Once stream_ready arrives, deadline stops and retries must not arm a new one.
+        self.assertTrue(self.exchange(self.request(operation='stream_ready', request_id='retry-1'))['ok'])
+        self.assertFalse(slot.deadline.isActive())
+        self.assertTrue(self.exchange(self.request(request_id='retry-2', width=2560, height=1440, fps=60))['ok'])
+        self.assertFalse(slot.deadline.isActive())
+
+    def test_native_gnome_failed_stream_stop_still_reactivates_layout_on_resume(self):
+        from unittest.mock import Mock, call
+        from PyQt6.QtCore import QTimer
+        slot = self.runtime.slots[1]
+        slot.config.update(de='gnome', virtual_display_creator='native', display_behavior='virtual_only')
+        slot.owner, slot.request_id = 'alice', 'one'
+        slot.requested = (2560, 1440, 60)
+        slot.deadline = QTimer()
+        self.runtime.guardian = Mock()
+        self.runtime._ready(slot, dict(name='Meta-0', node_id=75))
+        self.assertTrue(self.exchange(self.request(operation='stream_ready'))['ok'])
+        self.runtime.guardian.command.side_effect = RuntimeError('temporary stop error')
+        self.assertFalse(self.exchange(self.request(operation='stream_stopped'))['ok'])
+        self.assertFalse(slot.native_layout_prepared)
+        self.assertFalse(slot.native_stream_ready)
+        self.assertEqual(slot.status, 'reconnecting')
+        self.assertIn('one', slot.ended_requests)
+        self.assertTrue(slot.grace.isActive())
+        self.assertFalse(self.exchange(self.request(operation='stream_ready'))['ok'])
+        self.runtime.guardian.command.side_effect = None
+        self.assertTrue(self.exchange(self.request(request_id='resume', width=2560, height=1440, fps=60))['ok'])
+        self.assertFalse(slot.grace.isActive())
+        self.assertEqual(self.runtime.guardian.command.call_args_list[-2:], [
+            call('stream', slot=1, active=False),
+            call('stream', slot=1, active=True),
+        ])
+        self.assertTrue(self.exchange(self.request(operation='stream_ready', request_id='resume'))['ok'])
+
+    def test_native_gnome_late_stream_started_after_stop_reprepares_layout(self):
+        from unittest.mock import Mock, call
+        from PyQt6.QtCore import QTimer
+        slot = self.runtime.slots[1]
+        slot.config.update(de='gnome', virtual_display_creator='native', display_behavior='virtual_only')
+        slot.owner, slot.request_id = 'alice', 'one'
+        slot.requested = (2560, 1440, 60)
+        slot.deadline = QTimer()
+        self.runtime.guardian = Mock()
+        self.runtime._ready(slot, dict(name='Meta-0', node_id=75))
+        self.assertTrue(self.exchange(self.request(operation='stream_ready'))['ok'])
+        self.assertTrue(self.exchange(self.request(operation='stream_stopped'))['ok'])
+        self.assertFalse(slot.native_layout_prepared)
+        self.assertTrue(slot.grace.isActive())
+        # A failing re-prepare on stream_started must leave the grace timer running.
+        self.runtime.guardian.command.side_effect = RuntimeError('guardian busy')
+        self.assertFalse(self.exchange(self.request(operation='stream_started'))['ok'])
+        self.assertTrue(slot.grace.isActive())
+        # When guardian succeeds, stream_started re-prepares layout and stream_ready succeeds.
+        self.runtime.guardian.command.side_effect = None
+        self.assertTrue(self.exchange(self.request(operation='stream_started'))['ok'])
+        self.assertTrue(slot.native_layout_prepared)
+        self.assertFalse(slot.grace.isActive())
+        self.assertTrue(slot.deadline.isActive())
+        self.assertEqual(self.runtime.guardian.command.call_args_list[-1], call('stream', slot=1, active=True))
+        self.assertTrue(self.exchange(self.request(operation='stream_ready'))['ok'])
+        self.assertFalse(slot.deadline.isActive())
+
+    def test_native_gnome_virtual_only_rejects_second_guarded_slot_in_either_order(self):
+        self.runtime.stop_slot(1)
+        native_cfg = {'de': 'gnome', 'virtual_display_creator': 'native', 'display_behavior': 'virtual_only'}
+        vkms_cfg = {'de': 'gnome', 'virtual_display_creator': 'vkms', 'display_behavior': 'virtual_only', 'resolution': '1920x1080', 'fps': '60'}
+        with patch.dict(os.environ, {'XDG_SESSION_TYPE': 'wayland'}), \
+             patch('monitorize.platform.monitorize_vkms_dbus.MonitorizeVkmsClient'), \
+             patch('monitorize.platform.sunshine_service.get_sunshine_kms_setup_error', return_value=''):
+            self.assertTrue(self.runtime.start_slot(1, native_cfg))
+            self.assertFalse(self.runtime.start_slot(2, vkms_cfg))
+            self.assertNotIn(2, self.runtime.slots)
+            self.assertFalse(self.runtime.start_manual_slot(2, vkms_cfg))
+            self.assertNotIn(2, self.runtime.slots)
+            self.runtime.stop_slot(1)
+            self.assertTrue(self.runtime.start_slot(2, vkms_cfg))
+            self.assertFalse(self.runtime.start_slot(1, native_cfg))
+            self.assertNotIn(1, self.runtime.slots)
+            self.runtime.stop_slot(2)
+            self.runtime.retiring[2] = object()
+            self.assertFalse(self.runtime.start_slot(1, native_cfg))
+            self.assertNotIn(1, self.runtime.slots)
+            self.runtime.retiring.pop(2)
+            # Symmetric retiring conflict: a retiring native slot 1 must block guarded VKMS slot 2 until retired.
+            from unittest.mock import Mock
+            from PyQt6.QtCore import QProcess
+            self.assertTrue(self.runtime.start_slot(1, native_cfg))
+            native_proc = Mock()
+            native_proc.state.return_value = QProcess.ProcessState.Running
+            self.runtime.slots[1].process = native_proc
+            self.runtime.stop_slot(1)
+            self.assertNotIn(1, self.runtime.slots)
+            self.assertIs(self.runtime.retiring.get(1), native_proc)
+            self.assertFalse(self.runtime.start_slot(2, vkms_cfg))
+            self.assertNotIn(2, self.runtime.slots)
+            self.assertFalse(self.runtime.start_manual_slot(2, vkms_cfg))
+            self.assertNotIn(2, self.runtime.slots)
+            self.runtime._retired(1, native_proc, 0)
+            self.assertNotIn(1, self.runtime._retiring_configs)
+            self.assertTrue(self.runtime.start_slot(2, vkms_cfg))
+            self.runtime.stop_slot(2)
+            # A retiring VKMS slot 1 must still allow another VKMS slot 2.
+            self.assertTrue(self.runtime.start_slot(1, vkms_cfg))
+            vkms_proc = Mock()
+            vkms_proc.state.return_value = QProcess.ProcessState.Running
+            self.runtime.slots[1].process = vkms_proc
+            self.runtime.stop_slot(1)
+            self.assertTrue(self.runtime.start_slot(2, vkms_cfg))
+            self.runtime.stop_slot(2)
+            self.runtime._retired(1, vkms_proc, 0)
+
+    def test_native_gnome_failed_reconnect_preserves_grace_timer_and_request_id(self):
+        from unittest.mock import Mock
+        from PyQt6.QtCore import QTimer
+        slot = self.runtime.slots[1]
+        slot.config.update(de='gnome', virtual_display_creator='native', display_behavior='virtual_only')
+        slot.owner, slot.request_id = 'alice', 'one'
+        slot.requested = (2560, 1440, 60)
+        slot.deadline = QTimer()
+        self.runtime.guardian = Mock()
+        self.runtime._ready(slot, dict(name='Meta-0', node_id=75))
+        self.assertTrue(self.exchange(self.request(operation='stream_ready'))['ok'])
+        self.assertTrue(self.exchange(self.request(operation='stream_stopped'))['ok'])
+        self.assertTrue(slot.grace.isActive())
+        self.runtime.guardian.command.side_effect = RuntimeError('power cycle failed')
+        self.assertFalse(self.exchange(self.request(request_id='resume-fail', width=2560, height=1440, fps=60))['ok'])
+        self.assertTrue(slot.grace.isActive())
+        self.assertEqual(slot.request_id, 'one')
+
+    def test_native_gnome_ready_layout_failure_does_not_stop_sunshine(self):
+        from unittest.mock import Mock
+        from PyQt6.QtCore import QProcess, QTimer
+        slot = self.runtime.slots[1]
+        slot.config.update(de='gnome', virtual_display_creator='native', display_behavior='virtual_only')
+        slot.owner, slot.request_id = 'alice', 'one'
+        slot.requested = (2560, 1440, 60)
+        slot.status = 'preparing'
+        slot.deadline = QTimer()
+        peer = object()
+        slot.pending = [peer]
+        process = Mock()
+        process.state.return_value = QProcess.ProcessState.NotRunning
+        process.exitCode.return_value = 0
+        payload = b'MONITORIZE_EVENT ' + json.dumps({'type': 'headless_ready', 'name': 'Meta-0', 'node_id': 75}).encode() + b'\n'
+        process.readAllStandardOutput.side_effect = [payload, b'']
+        slot.process = process
+        def guardian_cmd(cmd, **kwargs):
+            if cmd == 'stream':
+                raise RuntimeError('power cycle failed')
+        self.runtime.guardian = Mock(command=Mock(side_effect=guardian_cmd))
+        with patch.object(self.runtime, '_reply') as reply, \
+             patch('monitorize.desktop.client_display_runtime.stop_sunshine') as stopped:
+            self.runtime._read_holder(slot, process)
+        reply.assert_called_once_with(peer, False, error='power cycle failed')
+        stopped.assert_not_called()
+        self.assertEqual(slot.target, {})
+        self.assertIsNone(slot.retry)
+
     def test_native_kde_accepts_verified_cvt_mode_for_virtual_only(self):
         from PyQt6.QtCore import QTimer
         slot = self.runtime.slots[1]
@@ -683,6 +857,69 @@ class ClientDisplayLifecycleTest(ClientDisplayRuntimeTest):
         self.assertTrue(self.exchange(self.request(operation='stream_stopped'))['ok'])
         self.assertFalse(slot.owner)
         self.assertTrue(slot.target)
+
+    def test_fixed_display_failed_stream_stop_releases_ownership_for_reconnect(self):
+        from unittest.mock import Mock
+        slot = self.runtime.slots[1]
+        slot.manual = True
+        slot.target = {'output_name': 'Virtual-1'}
+        self.runtime.guardian = SimpleNamespace(command=Mock(), retire=Mock())
+        self.assertTrue(self.exchange(self.request(operation='stream_started', request_id='req-1'))['ok'])
+        self.assertTrue(self.exchange(self.request(operation='stream_ready', request_id='req-1'))['ok'])
+        self.assertEqual(slot.status, 'streaming')
+        changed = []
+        self.runtime.changed.connect(lambda: changed.append(slot.status))
+        self.runtime.guardian.command.side_effect = RuntimeError('temporary restore error')
+        self.assertFalse(self.exchange(self.request(operation='stream_stopped', request_id='req-1'))['ok'])
+        self.assertEqual(slot.owner, '')
+        self.assertEqual(slot.request_id, '')
+        self.assertEqual(slot.status, 'ready')
+        self.assertIn('req-1', slot.ended_requests)
+        self.assertEqual(changed, ['ready'])
+        # A late stream_ready for the ended request must still be rejected.
+        self.runtime.guardian.command.side_effect = None
+        self.assertFalse(self.exchange(self.request(operation='stream_ready', request_id='req-1'))['ok'])
+        # A new stream (same or different client) must not be wedged.
+        self.assertTrue(self.exchange(self.request(operation='stream_started', client_id='bob', request_id='req-2'))['ok'])
+        self.assertTrue(self.exchange(self.request(operation='stream_ready', client_id='bob', request_id='req-2'))['ok'])
+        self.assertEqual(slot.owner, 'bob')
+        self.assertEqual(slot.status, 'streaming')
+
+    def test_fixed_display_failed_direct_stream_ready_does_not_leak_ownership(self):
+        from unittest.mock import Mock
+        slot = self.runtime.slots[1]
+        slot.manual = True
+        slot.target = {'output_name': 'Virtual-1'}
+        self.runtime.guardian = SimpleNamespace(
+            command=Mock(side_effect=RuntimeError('layout apply failed')),
+            retire=Mock(),
+        )
+        self.assertFalse(self.exchange(self.request(operation='stream_ready', client_id='alice', request_id='req-1'))['ok'])
+        self.assertEqual(slot.owner, '')
+        self.assertEqual(slot.request_id, '')
+        self.runtime.guardian.command.side_effect = None
+        self.assertTrue(self.exchange(self.request(operation='stream_ready', client_id='bob', request_id='req-2'))['ok'])
+        self.assertEqual(slot.owner, 'bob')
+        self.assertEqual(slot.status, 'streaming')
+
+    def test_native_gnome_reconnect_prepare_updates_status_and_emits_changed(self):
+        from unittest.mock import Mock
+        from PyQt6.QtCore import QTimer
+        slot = self.runtime.slots[1]
+        slot.config.update(de='gnome', virtual_display_creator='native', display_behavior='virtual_only')
+        slot.owner, slot.request_id = 'alice', 'one'
+        slot.requested = (2560, 1440, 60)
+        slot.deadline = QTimer()
+        self.runtime.guardian = Mock()
+        self.runtime._ready(slot, dict(name='Meta-0', node_id=75))
+        self.assertTrue(self.exchange(self.request(operation='stream_ready'))['ok'])
+        self.assertTrue(self.exchange(self.request(operation='stream_stopped'))['ok'])
+        self.assertEqual(slot.status, 'reconnecting')
+        changed = []
+        self.runtime.changed.connect(lambda: changed.append(slot.status))
+        self.assertTrue(self.exchange(self.request(request_id='resume', width=2560, height=1440, fps=60))['ok'])
+        self.assertEqual(slot.status, 'ready')
+        self.assertEqual(changed, ['ready'])
 
 
 if __name__ == '__main__':

@@ -69,6 +69,7 @@ class ClientSlot:
     ended_requests: list = field(default_factory=list)
     preparation_error: str = ''
     native_layout_prepared: bool = False
+    native_stream_ready: bool = False
 
 
 class ClientDisplayRuntime(QObject):
@@ -79,6 +80,7 @@ class ClientDisplayRuntime(QObject):
         super().__init__(parent)
         self.slots = {}
         self.retiring = {}
+        self._retiring_configs = {}
         self.cleanup_blocked = {}
         self._clean_holders = set()
         self._outcome_buffers = {}
@@ -250,24 +252,25 @@ class ClientDisplayRuntime(QObject):
                 and config.get('virtual_display_creator', 'native') == 'native'
                 and config.get('display_behavior') == 'virtual_only')
 
-    def _prepare_native_layout(self, slot):
+    def _prepare_native_layout(self, slot, target=None):
         # The engine's first-frame callback holds an encoded packet while it
         # waits for our reply. Reconfiguring capture there can invalidate it.
         # Do the native GNOME modeset before /launch or /resume binds capture.
-        if not self.guardian or slot.target.get('capture') != 'pipewire_node':
+        target = slot.target if target is None else target
+        if not self.guardian or target.get('capture') != 'pipewire_node':
             raise RuntimeError('Native GNOME virtual-only needs a guarded PipeWire target.')
         if not slot.native_layout_prepared:
             self.guardian.command('stream', slot=slot.instance, active=True)
             slot.native_layout_prepared = True
-        slot.target.update(offset_x=0, offset_y=0)
-        if slot.deadline:
-            slot.deadline.stop()
-            slot.deadline.deleteLater()
-        # Fail closed if a prepared launch never supplies a usable frame.
-        slot.deadline = QTimer(self)
-        slot.deadline.setSingleShot(True)
-        slot.deadline.timeout.connect(lambda: self.restart_slot(slot.instance))
-        slot.deadline.start(30000)
+        target.update(offset_x=0, offset_y=0)
+        if not slot.native_stream_ready and not (slot.deadline and slot.deadline.isActive()):
+            if slot.deadline:
+                slot.deadline.deleteLater()
+            # Fail closed if a prepared launch never supplies a usable frame.
+            slot.deadline = QTimer(self)
+            slot.deadline.setSingleShot(True)
+            slot.deadline.timeout.connect(lambda: self.restart_slot(slot.instance))
+            slot.deadline.start(30000)
 
     def _validate_layout(self, config, instance=1):
         from monitorize.platform.session_layout import layout_modes, guarded_holder_supported
@@ -287,6 +290,16 @@ class ClientDisplayRuntime(QObject):
             return False
         if self.slots and any(s.config.get('display_behavior', 'extend') != mode for s in self.slots.values()):
             self.error = 'All displays in a session must use the same display behavior.'
+            return False
+        other_slots = [s for key, s in self.slots.items() if key != instance]
+        other_retiring = [key for key in self.retiring if key != instance]
+        other_retiring_configs = [self._retiring_configs.get(key, {}) for key in other_retiring]
+        if mode != 'extend' and (
+            (self._native_virtual_only(config) and (other_slots or other_retiring))
+            or any(self._native_virtual_only(s.config) for s in other_slots)
+            or any(self._native_virtual_only(cfg) for cfg in other_retiring_configs)
+        ):
+            self.error = 'Native GNOME guarded mode currently supports one virtual-only PipeWire display.'
             return False
         return True
 
@@ -523,15 +536,18 @@ class ClientDisplayRuntime(QObject):
             if slot.owner:
                 if slot.requested != mode:
                     raise ValueError('A display request is already active.')
+                if slot.target and self._native_virtual_only(slot.config):
+                    self._prepare_native_layout(slot)
                 slot.request_id = rid
                 if slot.grace:
                     slot.grace.stop()
                 if slot.target:
-                    if self._native_virtual_only(slot.config):
-                        self._prepare_native_layout(slot)
+                    if slot.status == 'reconnecting':
+                        slot.status = 'ready'
                     self._reply(peer, target=slot.target)
                 else:
                     slot.pending.append(peer)
+                self.changed.emit()
                 return
             if slot.config.get('virtual_display_creator', 'native') != 'vkms' and fps != int(fps):
                 raise ValueError('Fractional refresh requires the VKMS backend.')
@@ -547,6 +563,8 @@ class ClientDisplayRuntime(QObject):
         elif operation == 'stream_started':
             if not slot.target:
                 raise ValueError('Display is not ready.')
+            if self._native_virtual_only(slot.config) and not slot.native_layout_prepared:
+                self._prepare_native_layout(slot)
             if slot.grace:
                 slot.grace.stop()
             slot.ended_requests = [value for value in slot.ended_requests if value != rid]
@@ -561,6 +579,7 @@ class ClientDisplayRuntime(QObject):
                     raise RuntimeError('Native GNOME layout was not prepared before capture.')
                 if slot.deadline:
                     slot.deadline.stop()
+                slot.native_stream_ready = True
             elif self.guardian and slot.config.get('display_behavior', 'extend') != 'extend':
                 self.guardian.command('stream', slot=instance, active=True)
             slot.status = 'streaming'
@@ -568,10 +587,9 @@ class ClientDisplayRuntime(QObject):
         elif operation == 'stream_stopped':
             if not slot.target:
                 raise ValueError('No active display.')
-            if self.guardian and slot.config.get('display_behavior', 'extend') != 'extend':
-                self.guardian.command('stream', slot=instance, active=False)
             if self._native_virtual_only(slot.config):
                 slot.native_layout_prepared = False
+                slot.native_stream_ready = False
                 if slot.deadline:
                     slot.deadline.stop()
             slot.status = 'reconnecting'
@@ -584,6 +602,12 @@ class ClientDisplayRuntime(QObject):
             slot.grace.timeout.connect(lambda: self._expire_grace(slot))
             from monitorize.config.settings import load_display_idle_timeout
             slot.grace.start(load_display_idle_timeout() * 1000)
+            if self.guardian and slot.config.get('display_behavior', 'extend') != 'extend':
+                try:
+                    self.guardian.command('stream', slot=instance, active=False)
+                except Exception:
+                    self.changed.emit()
+                    raise
             self._reply(peer)
         else:
             raise ValueError('Unknown control operation.')
@@ -597,18 +621,22 @@ class ClientDisplayRuntime(QObject):
             raise ValueError('Fixed display is not ready for guarded streaming.')
         if slot.owner and (slot.owner != client or slot.request_id != rid):
             raise ValueError('Fixed display is already owned by another stream.')
-        if operation in ('stream_started', 'stream_ready'):
-            slot.owner, slot.request_id = client, rid
         if operation == 'stream_started':
+            slot.owner, slot.request_id = client, rid
             slot.ended_requests = [value for value in slot.ended_requests if value != rid]
-        if operation == 'stream_ready':
+        elif operation == 'stream_ready':
             self.guardian.command('stream', slot=slot.instance, active=True)
+            slot.owner, slot.request_id = client, rid
             slot.status = 'streaming'
         elif operation == 'stream_stopped':
-            self.guardian.command('stream', slot=slot.instance, active=False)
             slot.owner = slot.request_id = ''
             slot.status = 'ready'
             slot.ended_requests = (slot.ended_requests + [rid])[-32:]
+            try:
+                self.guardian.command('stream', slot=slot.instance, active=False)
+            except Exception:
+                self.changed.emit()
+                raise
         self._reply(peer, layout_changed=operation == 'stream_ready')
         self.changed.emit()
 
@@ -715,14 +743,15 @@ class ClientDisplayRuntime(QObject):
                        else math.isclose(actual_fps, fps, rel_tol=0.001, abs_tol=0.01))
         if not width_matches or actual_height != height or not math.isfinite(actual_fps) or not fps_matches:
             raise ValueError('Display backend did not apply the requested mode.')
-        slot.target = dict(output_name=output, capture=capture, pipewire_node=node,
+        target = dict(output_name=output, capture=capture, pipewire_node=node,
             width=int(event.get('width') or width), height=int(event.get('height') or height),
             fps=float(event.get('fps') or fps), offset_x=int(event.get('offset_x') or 0), offset_y=int(event.get('offset_y') or 0))
         if self.guardian and slot.config.get('display_behavior', 'extend') != 'extend':
             self.guardian.command('ready', slot=slot.instance, name=output)
         slot.deadline.stop()
         if self._native_virtual_only(slot.config):
-            self._prepare_native_layout(slot)
+            self._prepare_native_layout(slot, target=target)
+        slot.target = target
         slot.status = 'ready'
         if slot.manual:
             if not self._claim_instance(slot.instance):
@@ -788,6 +817,7 @@ class ClientDisplayRuntime(QObject):
         process, slot.process = slot.process, None
         if process and process.state() != QProcess.ProcessState.NotRunning:
             self.retiring[slot.instance] = process
+            self._retiring_configs[slot.instance] = dict(slot.config)
             process.finished.connect(lambda code, _status: self._retired(slot.instance, process, code))
             process.write(b'quit\n')
             process.closeWriteChannel()
@@ -808,6 +838,7 @@ class ClientDisplayRuntime(QObject):
         slot.owner = slot.request_id = ''
         slot.target = {}
         slot.native_layout_prepared = False
+        slot.native_stream_ready = False
         slot.requested = ()
         slot.healthy_since = 0
         slot.status = 'error' if slot.instance in self.cleanup_blocked else 'stopping' if slot.instance in self.retiring else 'waiting'
@@ -829,6 +860,7 @@ class ClientDisplayRuntime(QObject):
         if slot:
             self._read_holder(slot, process)
         self.retiring.pop(instance)
+        self._retiring_configs.pop(instance, None)
         self._outcome_buffers.pop(process, None)
         if exit_code != 0 and process not in self._clean_holders:
             self._block_cleanup(instance)

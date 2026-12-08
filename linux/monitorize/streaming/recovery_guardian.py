@@ -156,6 +156,7 @@ class Guardian:
                 self.pending_release.discard(slot)
                 return
             await self._layout('prepare_release', slot)
+            self.recovery_pending = False
             process = self.holders.get(slot)
             if process:
                 if process.returncode is None:
@@ -189,6 +190,7 @@ class Guardian:
     async def handle(self, reader, writer):
         slot = None
         hold = False
+        reserved_here = False
         holder_error = None
         try:
             raw = writer.get_extra_info('socket')
@@ -220,6 +222,7 @@ class Guardian:
                         raise RuntimeError('Remote display is not active.')
                     await self._layout('reserve',slot,(name,),outputs)
                     self.reserved.add(slot);self.borrowed.add(slot)
+                    reserved_here = True
                     await self._layout('ready',slot,name)
             elif operation == 'detach':
                 slot=request.get('slot')
@@ -238,6 +241,7 @@ class Guardian:
                         raise RuntimeError('Display holder is already owned or recovering.')
                     await self._layout('reserve', slot)
                     self.reserved.add(slot)
+                    reserved_here = True
                     # A small whitelist preserves per-slot VKMS routing hints.
                     environment = dict(os.environ)
                     for key, value in request.get('environment', {}).items():
@@ -261,12 +265,13 @@ class Guardian:
                         except Exception:
                             self.recovery_pending = True
                             raise
+                        self.recovery_pending = False
             else:
                 raise ValueError('Unknown guardian operation.')
             writer.write(_frame({'ok': True, 'borrowed': sorted(self.borrowed)}))
             await writer.drain()
         except Exception as exc:
-            if slot in self.reserved and not hold:
+            if reserved_here and not hold:
                 self.pending_release.add(slot)
             print(f'Guardian: {exc}', flush=True)
             if hold:
@@ -332,8 +337,9 @@ class Guardian:
                 if self.recovery_pending:
                     try:
                         async with self.lock:
-                            await self._layout('restore')
-                        self.recovery_pending = False
+                            if self.recovery_pending:
+                                await self._layout('restore')
+                                self.recovery_pending = False
                     except Exception as exc:
                         print(f'Guardian layout recovery pending: {exc}', flush=True)
                 for slot in list(self.pending_release):

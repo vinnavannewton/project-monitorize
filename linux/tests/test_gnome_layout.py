@@ -199,3 +199,39 @@ class NativeLayoutTests(LayoutTests):
         self.mutter.ApplyMonitorsConfig = stale_twice
         self.transaction.stream(1, True)
         self.assertEqual(attempts, [1, 2, 3])
+
+
+class PhysicalOutputsOffTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.drm_root = Path(self.temp.name)
+        drm_patch = patch.object(GnomeLayout, 'DRM_ROOT', self.drm_root)
+        drm_patch.start()
+        self.addCleanup(drm_patch.stop)
+
+    def _make_connector(self, card_connector, enabled, dpms):
+        connector = self.drm_root / card_connector
+        connector.mkdir(parents=True, exist_ok=True)
+        (connector / 'enabled').write_text(enabled + '\n')
+        (connector / 'dpms').write_text(dpms + '\n')
+
+    def test_all_physical_connectors_disabled_and_dpms_off_returns_true(self):
+        self._make_connector('card0-eDP-1', 'disabled', 'Off')
+        self._make_connector('card0-HDMI-A-1', 'disabled', 'Off')
+        self.assertTrue(GnomeLayout._physical_outputs_off({'eDP-1', 'HDMI-A-1'}))
+
+    def test_any_active_scanout_or_dpms_on_returns_false(self):
+        self._make_connector('card0-eDP-1', 'disabled', 'Off')
+        for enabled, dpms in (('enabled', 'Off'), ('disabled', 'On'), ('enabled', 'On')):
+            with self.subTest(enabled=enabled, dpms=dpms):
+                self._make_connector('card0-DP-1', enabled, dpms)
+                self.assertFalse(GnomeLayout._physical_outputs_off({'eDP-1', 'DP-1'}))
+
+    def test_missing_or_ambiguous_connector_raises(self):
+        with self.assertRaisesRegex(RuntimeError, 'Cannot verify physical DRM connector: eDP-1'):
+            GnomeLayout._physical_outputs_off({'eDP-1'})
+        self._make_connector('card0-DP-1', 'disabled', 'Off')
+        self._make_connector('card1-DP-1', 'disabled', 'Off')
+        with self.assertRaisesRegex(RuntimeError, 'Cannot verify physical DRM connector: DP-1'):
+            GnomeLayout._physical_outputs_off({'DP-1'})

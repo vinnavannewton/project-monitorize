@@ -195,11 +195,17 @@ class LayoutTransaction:
     def stream(self, slot, active):
         if slot not in self.targets:
             raise RuntimeError('Virtual display is not ready for layout changes.')
+        old_streaming = set(self.streaming)
         if active:
             self.streaming.add(slot)
         else:
             self.streaming.discard(slot)
-        self.reconcile()
+        try:
+            self.reconcile()
+        except Exception:
+            if active:
+                self.streaming = old_streaming
+            raise
 
     def reconcile(self, excluding=()):
         if not self.snapshot:
