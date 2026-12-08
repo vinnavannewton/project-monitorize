@@ -17,5 +17,5 @@ monitorize_build_deps=(
     vulkan-headers wayland-protocols
 )
 if [[ "${MONITORIZE_ENABLE_CUDA:-1}" == 1 ]]; then
-    monitorize_build_deps+=(cuda gcc15 libxml2-legacy)
+    monitorize_build_deps+=(cuda libxml2-legacy)
 fi

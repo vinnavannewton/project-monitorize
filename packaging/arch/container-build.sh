@@ -53,8 +53,16 @@ CUDA
 
 host_cc=''
 host_cxx=''
-for candidate in gcc gcc-15; do
-    if [[ "${candidate}" == gcc ]]; then candidate_cxx=g++; else candidate_cxx=g++-15; fi
+candidates=(gcc)
+for versioned in /usr/bin/gcc-[0-9]*; do
+    [[ -x "${versioned}" ]] && candidates+=("$(basename "${versioned}")")
+done
+for candidate in "${candidates[@]}"; do
+    if [[ "${candidate}" == gcc ]]; then
+        candidate_cxx=g++
+    else
+        candidate_cxx="g++-${candidate#gcc-}"
+    fi
     command -v "${candidate}" >/dev/null 2>&1 || continue
     command -v "${candidate_cxx}" >/dev/null 2>&1 || continue
     echo "Probing CUDA with $(${candidate} --version | head -n 1)"
@@ -69,7 +77,7 @@ for candidate in gcc gcc-15; do
         break
     fi
 done
-[[ -n "${host_cc}" ]] || die 'CUDA compile/link probe failed for system GCC and gcc15; inspect build.log.'
+[[ -n "${host_cc}" ]] || die 'CUDA compile/link probe failed for available GCC host compilers; inspect build.log.'
 export MONITORIZE_CUDA_HOST_CC="${host_cc}"
 export MONITORIZE_CUDA_HOST_CXX="${host_cxx}"
 else
@@ -111,7 +119,7 @@ namcap "/artifacts/$(basename "${package_file}")"
     printf 'node_version=%s\n' "$(node --version)"
     if [[ "${MONITORIZE_ENABLE_CUDA:-1}" == 1 ]]; then
         printf 'cuda_version=%s\n' "$(/opt/cuda/bin/nvcc --version | tail -n 1)"
-        pacman -Q cuda gcc15
+        pacman -Q cuda
     fi
     pacman -Q gcc boost boost-libs nodejs npm python
 } > /artifacts/build-manifest.txt
