@@ -31,7 +31,7 @@ class PackageAssetTest(unittest.TestCase):
                 self.assertEqual(self.cli("name", target, "0.33.2"), expected)
                 self.assertEqual(Path(self.cli("path", target, "0.33.2")).name, expected)
         manifest = json.loads(self.cli("manifest", "0.33.2"))
-        self.assertEqual(set(manifest), set(names.values()) - {names["debian-trixie"], names["fedora-44"]})
+        self.assertEqual(set(manifest), set(names.values()) - {names["debian-trixie"]})
 
     def test_reenabling_debian_expands_matrix_and_manifest_together(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -41,8 +41,8 @@ class PackageAssetTest(unittest.TestCase):
                 '"dist/deb/debian-trixie/amd64", cd_enabled=True'))
             matrix = json.loads(subprocess.check_output([sys.executable, str(script), "matrix"], text=True))
             manifest = json.loads(subprocess.check_output([sys.executable, str(script), "manifest", "0.33.2"], text=True))
-            self.assertEqual(len(matrix["include"]), 6)
-            self.assertEqual(len(manifest), 6)
+            self.assertEqual(len(matrix["include"]), 7)
+            self.assertEqual(len(manifest), 7)
             self.assertIn("debian-trixie", {leg["target"] for leg in matrix["include"]})
             self.assertIn("monitorize-0.33.2-debian-13-amd64.deb", manifest)
 

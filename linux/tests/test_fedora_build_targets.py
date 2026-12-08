@@ -61,7 +61,7 @@ printf '%s\\n' "$FEDORA_VERSION" "$IMAGE" "$output_root" "$enable_cuda" "$rebuil
             preview = subprocess.check_output([str(root / 'packaging/build-all.sh'), '--list'],
                                               text=True).splitlines()
             targets = [line.split('\t')[0] for line in preview]
-            self.assertEqual(targets, ['fedora-45', 'tumbleweed', 'arch', 'ubuntu-24.04', 'ubuntu-26.04'])
+            self.assertEqual(targets, ['fedora-45', 'fedora-44', 'tumbleweed', 'arch', 'ubuntu-24.04', 'ubuntu-26.04'])
             for line in preview:
                 target, script = line.split('\t')
                 path = root / script

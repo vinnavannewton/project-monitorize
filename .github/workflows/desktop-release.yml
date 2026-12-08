@@ -20,6 +20,7 @@ jobs:
       version: ${{ steps.release.outputs.version }}
       matrix: ${{ steps.release.outputs.matrix }}
       asset_names: ${{ steps.release.outputs.asset_names }}
+      release_notes: ${{ steps.release.outputs.release_notes }}
     steps:
       - name: Checkout tagged sources
         uses: actions/checkout@v4
@@ -84,6 +85,16 @@ jobs:
           echo "version=${tag_version}" >> "${GITHUB_OUTPUT}"
           echo "matrix=$(python3 scripts/package-assets.py matrix)" >> "${GITHUB_OUTPUT}"
           echo "asset_names=$(python3 scripts/package-assets.py manifest "${tag_version}")" >> "${GITHUB_OUTPUT}"
+          if [[ "$(git cat-file -t "refs/tags/${GITHUB_REF_NAME}")" == "tag" ]]; then
+            delimiter="EOF_RELEASE_NOTES_${RANDOM}_${RANDOM}"
+            {
+              echo "release_notes<<${delimiter}"
+              git for-each-ref --format='%(contents:subject)%0a%0a%(contents:body)' "refs/tags/${GITHUB_REF_NAME}"
+              echo "${delimiter}"
+            } >> "${GITHUB_OUTPUT}"
+          else
+            echo "release_notes=" >> "${GITHUB_OUTPUT}"
+          fi
 
   build:
     name: Build ${{ matrix.label }}
@@ -189,13 +200,23 @@ jobs:
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.validate.outputs.version }}
           EXPECTED_ASSETS: ${{ needs.validate.outputs.asset_names }}
+          RELEASE_NOTES: ${{ needs.validate.outputs.release_notes }}
         run: |
           set -euo pipefail
-          gh release create "${GITHUB_REF_NAME}" \
-            --verify-tag \
-            --title "Monitorize ${VERSION}" \
-            --generate-notes \
-            --draft
+          if [[ -n "${RELEASE_NOTES:-}" ]]; then
+            gh release create "${GITHUB_REF_NAME}" \
+              --verify-tag \
+              --title "Monitorize ${VERSION}" \
+              --notes "${RELEASE_NOTES}" \
+              --generate-notes \
+              --draft
+          else
+            gh release create "${GITHUB_REF_NAME}" \
+              --verify-tag \
+              --title "Monitorize ${VERSION}" \
+              --generate-notes \
+              --draft
+          fi
 
           gh release upload "${GITHUB_REF_NAME}" release-assets/*
           gh release view "${GITHUB_REF_NAME}" --json assets,isDraft > uploaded-release.json
