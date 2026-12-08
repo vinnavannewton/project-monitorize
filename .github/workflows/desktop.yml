@@ -42,7 +42,7 @@ jobs:
   python-qml:
     name: Python tests and QML startup
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       PYTHONDONTWRITEBYTECODE: "1"
       PYTHONPATH: linux
@@ -59,8 +59,18 @@ jobs:
           echo "XDG_CONFIG_HOME=${RUNNER_TEMP}/monitorize-ci-config" >> "${GITHUB_ENV}"
       - name: Install application test dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y python3-pyqt6 python3-pyqt6.qtquick python3-jinja2 python3-dbus python3-gi \
+          set -euo pipefail
+          if [ -f /etc/apt/apt-mirrors.txt ]; then
+            # Avoid flaky EC2 Ubuntu mirrors that stall 30s per package on hosted runners.
+            grep -v 'ec2\.archive\.ubuntu\.com' /etc/apt/apt-mirrors.txt > /tmp/apt-mirrors.txt || true
+            if [ ! -s /tmp/apt-mirrors.txt ]; then
+              printf 'http://archive.ubuntu.com/ubuntu/\n' > /tmp/apt-mirrors.txt
+            fi
+            sudo mv /tmp/apt-mirrors.txt /etc/apt/apt-mirrors.txt
+          fi
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=10 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=10 install -y \
+            python3-pyqt6 python3-pyqt6.qtquick python3-jinja2 python3-dbus python3-gi \
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
             qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript \
             qml6-module-qtqml qml6-module-qtqml-models libqt6svg6
