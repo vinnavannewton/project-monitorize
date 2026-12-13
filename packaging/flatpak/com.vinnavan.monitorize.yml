@@ -1,5 +1,5 @@
 # Monitorize desktop with its bundled Sunshine streaming engine.
-app-id: com.vinnavan.Monitorize
+app-id: com.vinnavan.monitorize
 runtime: org.freedesktop.Platform
 runtime-version: "24.08"
 sdk: org.freedesktop.Sdk
@@ -193,8 +193,8 @@ modules:
     build-commands:
       - cc -O2 -Wall -Wextra linux/native/portal_resize.c -o ${FLATPAK_DEST}/bin/monitorize-pipewire-resize $(pkg-config --cflags --libs libpipewire-0.3)
       - pip3 install --no-deps --no-build-isolation --prefix=${FLATPAK_DEST} .
-      - install -Dm644 com.vinnavan.Monitorize.desktop -t ${FLATPAK_DEST}/share/applications
-      - install -Dm644 com.vinnavan.Monitorize.png ${FLATPAK_DEST}/share/icons/hicolor/512x512/apps/${FLATPAK_ID}.png
+      - install -Dm644 com.vinnavan.monitorize.desktop -t ${FLATPAK_DEST}/share/applications
+      - install -Dm644 com.vinnavan.monitorize.png ${FLATPAK_DEST}/share/icons/hicolor/512x512/apps/${FLATPAK_ID}.png
     sources:
       - type: file
         path: ../../pyproject.toml
@@ -206,6 +206,6 @@ modules:
         path: ../../linux
         dest: linux
       - type: file
-        path: com.vinnavan.Monitorize.desktop
+        path: com.vinnavan.monitorize.desktop
       - type: file
-        path: com.vinnavan.Monitorize.png
+        path: com.vinnavan.monitorize.png

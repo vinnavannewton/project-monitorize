@@ -12,7 +12,7 @@ SUNSHINE = ROOT / "external/sunshine"
 
 class FlatpakPatchSequenceTests(unittest.TestCase):
     def test_manifest_patch_sequence_applies_to_pinned_source(self):
-        manifest = (ROOT / "packaging/flatpak/com.vinnavan.Monitorize.yml").read_text()
+        manifest = (ROOT / "packaging/flatpak/com.vinnavan.monitorize.yml").read_text()
         section = manifest.split("url: https://github.com/vinnavannewton/monitorize-sunshine.git", 1)[1]
         section = section.split("  - name: monitorize", 1)[0]
         revision = re.search(r"commit: ([0-9a-f]{40})", section).group(1)

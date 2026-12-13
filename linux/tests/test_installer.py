@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 class SunshineOnlyPackagingTest(unittest.TestCase):
     def test_flatpak_launcher_name_is_distinct_during_side_by_side_testing(self):
         flatpak_launcher = (
-            ROOT / "packaging/flatpak/com.vinnavan.Monitorize.desktop"
+            ROOT / "packaging/flatpak/com.vinnavan.monitorize.desktop"
         ).read_text()
         source_launcher = (ROOT / "packaging/fedora/monitorize.desktop").read_text()
 
@@ -21,7 +21,7 @@ class SunshineOnlyPackagingTest(unittest.TestCase):
         self.assertIn("Name=Monitorize", source_launcher.splitlines())
 
     def test_flatpak_uses_ffmpeg_9_build_deps_bundle(self):
-        manifest = (ROOT / "packaging/flatpak/com.vinnavan.Monitorize.yml").read_text()
+        manifest = (ROOT / "packaging/flatpak/com.vinnavan.monitorize.yml").read_text()
         ffmpeg_module = (ROOT / "packaging/flatpak/modules/ffmpeg.json").read_text()
         self.assertIn("modules/ffmpeg.json", manifest)
         self.assertNotIn(

@@ -16,7 +16,7 @@ import time
 _MAX_MESSAGE = 8192
 _ACTIONS = ('start', 'stop', 'reload', 'status', 'preset')
 _UNIT = 'app-monitorize-host-cli.service'
-_APP_ID = 'com.vinnavan.Monitorize'
+_APP_ID = 'com.vinnavan.monitorize'
 
 
 def _flatpak():
