@@ -84,6 +84,16 @@ with tempfile.TemporaryDirectory() as directory:
     backend.status={**backend.status,'up_to_date':False,'message':'Verified — working'}
     backend.changed.emit();settle()
     assert health.property('text')=='Verified — working'
+    kernel_warning=card.findChild(QObject,'vkmsKernelWarning')
+    assert kernel_warning is not None
+    assert not kernel_warning.property('visible')
+    backend.status={**backend.status,'unprepared_kernel_warning':'Kernel 7.3.10 is still waiting for headers.'}
+    backend.changed.emit();settle()
+    assert kernel_warning.property('visible')
+    assert kernel_warning.property('text')=='Kernel 7.3.10 is still waiting for headers.'
+    backend.status={**backend.status,'unprepared_kernel_warning':''}
+    backend.changed.emit();settle()
+    assert not kernel_warning.property('visible')
     details=card.findChild(QObject,'vkmsDetailsButton')
     log=card.findChild(QObject,'vkmsLogText')
     assert not log.property('visible')

@@ -42,6 +42,14 @@ SectionCard {
             font.pixelSize: 12
             color: theme.successText
         }
+        SelectableMessage {
+            objectName: "vkmsKernelWarning"
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            visible: !card.status.busy && (card.status.unprepared_kernel_warning || "").length > 0
+            text: card.status.unprepared_kernel_warning || ""
+            color: theme.warningText
+        }
         Flow {
             spacing: 8
             visible: card.status.installed === true

@@ -40,6 +40,13 @@ Item {
                     text: "Setup keeps pairing in protected system storage and enables remote login now and after future boots, without restarting your PC. Wi-Fi configuration is a separate step. Disabling releases ownership for ordinary desktop streaming."
                     color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true
                 }
+                Text {
+                    objectName: "remoteLoginKernelWarning"
+                    visible: page.setupStatus.enabled && !!backend && !!backend.vkmsManagementStatus
+                        && (backend.vkmsManagementStatus.unprepared_kernel_warning || "").length > 0
+                    text: (backend && backend.vkmsManagementStatus && backend.vkmsManagementStatus.unprepared_kernel_warning) || ""
+                    color: theme.warningText; wrapMode: Text.WordWrap; Layout.fillWidth: true
+                }
                 CustomCheckBox {
                     id: consent
                     objectName: "remoteLoginConsent"

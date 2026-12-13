@@ -21,6 +21,44 @@ OFFICIAL_REMOTES = {
 STATES = {'not_installed', 'working', 'needs_attention', 'restart_required', 'could_not_verify'}
 
 
+def _version_sort_key(name):
+    parts = re.split(r'([0-9]+)', str(name))
+    return tuple((1, int(part)) if part.isdigit() else (0, part) for part in parts if part)
+
+
+def _unprepared_kernel_warning(kernel_builds, running_kernel=None):
+    """Warn when a newer installed kernel does not have Monitorize VKMS prepared yet."""
+    if not isinstance(kernel_builds, list):
+        return ''
+    running = running_kernel or os.uname().release
+    running_key = _version_sort_key(running)
+    unprepared = []
+    for record in kernel_builds:
+        if not isinstance(record, dict):
+            continue
+        kernel = str(record.get('kernel') or '').strip()
+        state = str(record.get('state') or '').strip()
+        if not kernel or kernel == running or state == 'prepared':
+            continue
+        if _version_sort_key(kernel) > running_key and state in (
+            'queued', 'building', 'waiting_headers', 'build_failed', 'needs_attention'
+        ):
+            unprepared.append((_version_sort_key(kernel), kernel, state))
+    if not unprepared:
+        return ''
+    unprepared.sort(reverse=True)
+    _, kernel, state = unprepared[0]
+    if state in ('queued', 'building'):
+        return (
+            f'Monitorize VKMS is still preparing for newly installed kernel {kernel} ({state}) — '
+            'wait before rebooting so remote login and VKMS displays stay available.'
+        )
+    return (
+        f'Monitorize VKMS is not ready for newly installed kernel {kernel} ({state}) — '
+        'resolve before rebooting so remote login and VKMS displays stay available.'
+    )
+
+
 def result_object(stdout):
     try:
         value = json.loads(stdout.strip())
@@ -98,6 +136,7 @@ def verify():
         details.extend(f"Kernel {record.get('kernel', '')}: {record.get('state', '')} — {record.get('detail', '')}"
                        for record in value.get('kernel_builds', []) if isinstance(record, dict))
         value['details'] = '\n'.join(item for item in details if item)
+        value['unprepared_kernel_warning'] = _unprepared_kernel_warning(value.get('kernel_builds'))
         return value
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         return dict(installed=installed, state='could_not_verify', message='Could not verify installation',

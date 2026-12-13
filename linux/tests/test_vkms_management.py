@@ -137,6 +137,49 @@ class VkmsManagementTests(unittest.TestCase):
             '/fixture with spaces/monitorize_vkms/managed_install.py','resume-expired','--revision','a'*40])
         self.assertNotIn('shell',spawn.call_args.kwargs)
 
+    def test_verify_surfaces_unprepared_newer_kernel_warning_and_ignores_older(self):
+        value = dict(
+            schema_version=1,
+            state='working',
+            installed=True,
+            checks=[],
+            kernel_builds=[
+                {'kernel': '0.0.1-1.fc45.x86_64', 'state': 'build_failed', 'detail': 'old failure'},
+                {'kernel': '999.0.0-1.fc45.x86_64', 'state': 'prepared', 'detail': 'ready'},
+                {'kernel': '999.0.1-1.fc45.x86_64', 'state': 'waiting_headers', 'detail': 'missing kernel-devel'},
+            ],
+        )
+        with patch.object(m.shutil, 'which', return_value='/usr/bin/monitorize-vkms'), \
+             patch.object(m.subprocess, 'run', return_value=self.completed(value=value)), \
+             patch.object(m, 'VERSION', Mock(is_file=Mock(return_value=True), read_text=Mock(return_value='1.6\n'))), \
+             patch.object(m, 'REBOOT_RECORD', Mock(is_file=Mock(return_value=False))):
+            result = m.verify()
+        self.assertEqual(result['state'], 'working')
+        self.assertIn('999.0.1-1.fc45.x86_64', result['unprepared_kernel_warning'])
+        self.assertIn('waiting_headers', result['unprepared_kernel_warning'])
+        self.assertNotIn('0.0.1-1.fc45.x86_64', result['unprepared_kernel_warning'])
+
+    def test_unprepared_kernel_warning_covers_building_failed_and_clears_when_prepared(self):
+        self.assertEqual(
+            m._unprepared_kernel_warning(
+                [{'kernel': '7.3.10-300.fc45.x86_64', 'state': 'prepared'}],
+                running_kernel='7.3.8-300.fc45.x86_64',
+            ),
+            '',
+        )
+        building_warning = m._unprepared_kernel_warning(
+            [{'kernel': '7.3.10-300.fc45.x86_64', 'state': 'building'}],
+            running_kernel='7.3.8-300.fc45.x86_64',
+        )
+        self.assertIn('still preparing', building_warning)
+        self.assertIn('building', building_warning)
+        failed_warning = m._unprepared_kernel_warning(
+            [{'kernel': '7.3.10-300.fc45.x86_64', 'state': 'build_failed'}],
+            running_kernel='7.3.8-300.fc45.x86_64',
+        )
+        self.assertIn('not ready', failed_warning)
+        self.assertIn('build_failed', failed_warning)
+
 
 class UpdateVersionsTest(unittest.TestCase):
     def test_desktop_release_ignores_android_drafts_and_prereleases(self):
