@@ -118,10 +118,15 @@ skills-lock.json
 .claude/
 .codex/
 
-# Personal Codex/Obsidian project memory
+# Personal Codex/Obsidian project memory & local AST graph
 AI-Wiki/
 AGENTS.md
 docs/
+.graphify-out
+.graphify-out/
+graphify-out/
+.graphifyrc
+.graphifyignore
 
 # ==============================
 #  Nix build artifacts
