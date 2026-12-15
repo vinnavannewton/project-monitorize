@@ -62,7 +62,7 @@ while (( $# > 0 )); do
     esac
 done
 
-for cmd in flatpak flatpak-builder python3; do
+for cmd in flatpak flatpak-builder flock python3; do
     if ! command -v "${cmd}" >/dev/null 2>&1; then
         echo "error: required command not found: ${cmd}" >&2
         exit 1
@@ -102,7 +102,9 @@ if [[ -z "${OUTPUT_BUNDLE}" ]]; then
     OUTPUT_BUNDLE="${ROOT_DIR}/dist/flatpak/monitorize-${VERSION}-${ARCH}.flatpak"
 fi
 
-mkdir -p "$(dirname -- "${BUILD_DIR}")" "$(dirname -- "${REPO_DIR}")" "$(dirname -- "${STATE_DIR}")" "$(dirname -- "${OUTPUT_BUNDLE}")"
+mkdir -p "$(dirname -- "${BUILD_DIR}")" "$(dirname -- "${REPO_DIR}")" "${STATE_DIR}" "$(dirname -- "${OUTPUT_BUNDLE}")"
+exec 9>"${STATE_DIR}/monitorize-build.lock"
+flock 9
 
 EFFECTIVE_MANIFEST="${MANIFEST}"
 TMP_MANIFEST=""
@@ -114,7 +116,8 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ "${CUDA_POLICY}" == "off" || "${LOCAL_SUNSHINE}" -eq 1 ]]; then
-    TMP_MANIFEST="$(mktemp "${SCRIPT_DIR}/.com.vinnavan.monitorize.XXXXXX.yml")"
+    # Flatpak Builder includes the manifest filename in its cache key.
+    TMP_MANIFEST="${SCRIPT_DIR}/.com.vinnavan.monitorize.cuda-${CUDA_POLICY}.local-${LOCAL_SUNSHINE}.yml"
     python3 - "${MANIFEST}" "${TMP_MANIFEST}" "${CUDA_POLICY}" "${LOCAL_SUNSHINE}" <<'PY'
 import pathlib, re, sys
 
@@ -122,7 +125,7 @@ src, dst, cuda_policy, local_sunshine = sys.argv[1], sys.argv[2], sys.argv[3], s
 text = pathlib.Path(src).read_text(encoding="utf-8")
 
 if cuda_policy == "off":
-    cuda_mod = "  - ../../external/sunshine/packaging/linux/flatpak/modules/cuda.json\n"
+    cuda_mod = "  - modules/cuda.json\n"
     cuda_compiler = "      - -DCMAKE_CUDA_COMPILER=/app/cuda/bin/nvcc\n"
     cuda_flag = "      - -DSUNSHINE_ENABLE_CUDA=ON\n"
     for needle in (cuda_mod, cuda_compiler, cuda_flag):
@@ -162,6 +165,7 @@ fi
 echo "==> Building ${APP_ID} ${VERSION} (${ARCH}, cuda=${CUDA_POLICY}, local-sunshine=${LOCAL_SUNSHINE})"
 flatpak-builder \
     --force-clean \
+    --default-branch=master \
     --disable-rofiles-fuse \
     --disable-updates \
     --jobs="${MONITORIZE_BUILD_JOBS:-2}" \

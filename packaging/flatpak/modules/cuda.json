@@ -1,0 +1,109 @@
+{
+  "name": "cuda",
+  "buildsystem": "simple",
+  "build-options": {
+    "strip": false,
+    "no-debuginfo": true
+  },
+  "cleanup": [
+    "/cuda"
+  ],
+  "build-commands": [
+    "install -d \"$FLATPAK_DEST/cuda\"",
+    "for component in cuda_nvcc cuda_crt cuda_cudart cuda_cccl libnvvm; do for directory in bin include lib nvvm; do if [ -d \"$component/$directory\" ]; then cp -a \"$component/$directory\" \"$FLATPAK_DEST/cuda/\"; fi; done; done",
+    "ln -s lib \"$FLATPAK_DEST/cuda/lib64\"",
+    "\"$FLATPAK_DEST/cuda/bin/nvcc\" --version"
+  ],
+  "sources": [
+    {
+      "type": "archive",
+      "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/linux-x86_64/cuda_nvcc-linux-x86_64-13.2.51-archive.tar.xz",
+      "sha256": "706b996fefc59dc8d64d317fdf48d0aa84c4ae004eff43009dd918f40c5cc66a",
+      "dest": "cuda_nvcc",
+      "only-arches": [
+        "x86_64"
+      ]
+    },
+    {
+      "type": "archive",
+      "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_nvcc/linux-sbsa/cuda_nvcc-linux-sbsa-13.2.51-archive.tar.xz",
+      "sha256": "28d201ffc46627abd919d623d85e721f33c92cf02749e023cd66d6fa0f1206a7",
+      "dest": "cuda_nvcc",
+      "only-arches": [
+        "aarch64"
+      ]
+    },
+    {
+      "type": "archive",
+      "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_crt/linux-x86_64/cuda_crt-linux-x86_64-13.2.51-archive.tar.xz",
+      "sha256": "fbc31fed55b7255591f3a19f575ca078827f5e6757d317d009f7ec1e69fcde4b",
+      "dest": "cuda_crt",
+      "only-arches": [
+        "x86_64"
+      ]
+    },
+    {
+      "type": "archive",
+      "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_crt/linux-sbsa/cuda_crt-linux-sbsa-13.2.51-archive.tar.xz",
+      "sha256": "04f8fd03bc5a99507f5d531cc65452881c8949311bc5cc87bc1fe05a7607fd9e",
+      "dest": "cuda_crt",
+      "only-arches": [
+        "aarch64"
+      ]
+    },
+    {
+      "type": "archive",
+      "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/linux-x86_64/cuda_cudart-linux-x86_64-13.2.51-archive.tar.xz",
+      "sha256": "539edc1056e44d319f2112e9971c6415d78d4dde04b3f6ffbd20ec808e718526",
+      "dest": "cuda_cudart",
+      "only-arches": [
+        "x86_64"
+      ]
+    },
+    {
+      "type": "archive",
+      "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/linux-sbsa/cuda_cudart-linux-sbsa-13.2.51-archive.tar.xz",
+      "sha256": "379363621c59c8d6faeea2f7a527eae91fc7db8cb2121cb42fe7972a48462f67",
+      "dest": "cuda_cudart",
+      "only-arches": [
+        "aarch64"
+      ]
+    },
+    {
+      "type": "archive",
+      "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cccl/linux-x86_64/cuda_cccl-linux-x86_64-13.2.27-archive.tar.xz",
+      "sha256": "56e1bafb29faa87375b0484814870046530b88c0a421909096892f027ec1927b",
+      "dest": "cuda_cccl",
+      "only-arches": [
+        "x86_64"
+      ]
+    },
+    {
+      "type": "archive",
+      "url": "https://developer.download.nvidia.com/compute/cuda/redist/cuda_cccl/linux-sbsa/cuda_cccl-linux-sbsa-13.2.27-archive.tar.xz",
+      "sha256": "1587f83b92aef54414cd118723ec1e4c118e14c70ac7779e13caa941f8030faf",
+      "dest": "cuda_cccl",
+      "only-arches": [
+        "aarch64"
+      ]
+    },
+    {
+      "type": "archive",
+      "url": "https://developer.download.nvidia.com/compute/cuda/redist/libnvvm/linux-x86_64/libnvvm-linux-x86_64-13.2.51-archive.tar.xz",
+      "sha256": "e013fce38130d2337ea695aadc5ddd5dcfb78f9107903d72492b9819539749bb",
+      "dest": "libnvvm",
+      "only-arches": [
+        "x86_64"
+      ]
+    },
+    {
+      "type": "archive",
+      "url": "https://developer.download.nvidia.com/compute/cuda/redist/libnvvm/linux-sbsa/libnvvm-linux-sbsa-13.2.51-archive.tar.xz",
+      "sha256": "366da4383992b8d13df63ffecd3a8315815955f50da0c0288ca5123212f67e02",
+      "dest": "libnvvm",
+      "only-arches": [
+        "aarch64"
+      ]
+    }
+  ]
+}
