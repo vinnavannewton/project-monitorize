@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 import tomllib
 import unittest
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -1138,28 +1139,32 @@ class KmsBridgeWireProtocolTests(unittest.TestCase):
                     return loaded
 
                 buf = io.StringIO()
-                with patch.object(mod, "HOST_LIBEXEC_CANDIDATES", (libexec1, libexec2)), \
-                     patch.object(mod, "UDEV_UINPUT_RULE_TARGET", etc_udev / "70-monitorize-uinput.rules"), \
-                     patch.object(mod, "UDEV_ACL_RULE_TARGET", etc_udev / "99-monitorize-input-access.rules"), \
-                     patch.object(mod, "MODULES_LOAD_TARGET", etc_mod / "monitorize.conf"), \
-                     patch.object(mod, "UFW_PROFILE_TARGET", etc_ufw / "monitorize"), \
-                     patch.object(mod, "RECEIPT_DIR", receipt_dir), \
-                     patch.object(mod, "write_root_file", side_effect=test_write_root_file), \
-                     patch.object(mod, "ensure_root_directory", side_effect=lambda path: path.is_dir()), \
-                     patch.object(mod, "choose_host_libexec_dir", return_value=libexec1), \
-                     patch.object(mod, "ensure_group_membership", return_value=(fake_group, fake_user, False)), \
-                     patch.object(mod, "_grant_cap_sys_admin_permitted", side_effect=lambda p: granted_caps.append(Path(p))), \
-                     patch.object(mod, "_grant_user_rx_acl", side_effect=lambda p, uid: granted_acls.append((Path(p), uid))), \
-                     patch.object(mod, "command_path", side_effect=fake_command_path), \
-                     patch.object(mod, "command_result", side_effect=fake_command_result), \
-                     patch.object(mod, "load_asset_module", side_effect=patched_load), \
-                     patch.object(mod.os, "geteuid", return_value=0), \
-                     patch.object(mod.os, "open", side_effect=fake_open), \
-                     patch.object(Path, "stat", fake_stat), \
-                     patch.dict(os.environ, {"PKEXEC_UID": str(me.pw_uid)}, clear=False), \
-                     patch.object(sys, "argv", ["monitorize-flatpak-host-setup", "--assets-dir", str(assets), *argv]):
-                    with redirect_stdout(buf):
-                        rc = mod.main()
+                with ExitStack() as stack:
+                    for override in (
+                        patch.object(mod, "HOST_LIBEXEC_CANDIDATES", (libexec1, libexec2)),
+                        patch.object(mod, "UDEV_UINPUT_RULE_TARGET", etc_udev / "70-monitorize-uinput.rules"),
+                        patch.object(mod, "UDEV_ACL_RULE_TARGET", etc_udev / "99-monitorize-input-access.rules"),
+                        patch.object(mod, "MODULES_LOAD_TARGET", etc_mod / "monitorize.conf"),
+                        patch.object(mod, "UFW_PROFILE_TARGET", etc_ufw / "monitorize"),
+                        patch.object(mod, "RECEIPT_DIR", receipt_dir),
+                        patch.object(mod, "write_root_file", side_effect=test_write_root_file),
+                        patch.object(mod, "ensure_root_directory", side_effect=lambda path: path.is_dir()),
+                        patch.object(mod, "choose_host_libexec_dir", return_value=libexec1),
+                        patch.object(mod, "ensure_group_membership", return_value=(fake_group, fake_user, False)),
+                        patch.object(mod, "_grant_cap_sys_admin_permitted", side_effect=lambda p: granted_caps.append(Path(p))),
+                        patch.object(mod, "_grant_user_rx_acl", side_effect=lambda p, uid: granted_acls.append((Path(p), uid))),
+                        patch.object(mod, "command_path", side_effect=fake_command_path),
+                        patch.object(mod, "command_result", side_effect=fake_command_result),
+                        patch.object(mod, "load_asset_module", side_effect=patched_load),
+                        patch.object(mod.os, "geteuid", return_value=0),
+                        patch.object(mod.os, "open", side_effect=fake_open),
+                        patch.object(Path, "stat", fake_stat),
+                        patch.dict(os.environ, {"PKEXEC_UID": str(me.pw_uid)}, clear=False),
+                        patch.object(sys, "argv", ["monitorize-flatpak-host-setup", "--assets-dir", str(assets), *argv]),
+                        redirect_stdout(buf),
+                    ):
+                        stack.enter_context(override)
+                    rc = mod.main()
                 return rc, buf.getvalue()
 
             req_id = "0123456789abcdef0123456789abcdef"

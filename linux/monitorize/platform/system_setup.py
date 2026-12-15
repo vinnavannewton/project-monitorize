@@ -36,11 +36,11 @@ _FLATPAK_SETUP_FLAGS = frozenset((
 
 
 def _is_flatpak() -> bool:
-    return FLATPAK_INFO.is_file()
+    return os.path.isfile(FLATPAK_INFO)
 
 
 def _flatpak_app_path() -> str | None:
-    if not FLATPAK_INFO.is_file():
+    if not _is_flatpak():
         return None
     parser = configparser.ConfigParser(interpolation=None)
     try:
