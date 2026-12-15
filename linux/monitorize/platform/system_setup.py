@@ -30,7 +30,6 @@ _FLATPAK_SETUP_FLAGS = frozenset((
     '--firewall-zone',
     '--firewall-context',
     '--kms-bridge',
-    '--remove-kms-bridge',
     '--request-id',
 ))
 
@@ -132,7 +131,7 @@ def flatpak_kms_bridge_setup_command(request_id=None):
 
 
 def _is_flatpak_supported_arguments(arguments) -> bool:
-    if list(arguments) == ['--recover-networkmanager']:
+    if list(arguments) in (['--recover-networkmanager'], ['--remove-kms-bridge']):
         return True
     idx = 0
     while idx < len(arguments):

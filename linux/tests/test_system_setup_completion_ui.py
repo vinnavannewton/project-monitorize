@@ -191,6 +191,7 @@ assert root.findChild(QObject,'systemSetupAuthorizeButton').property('enabled')
         )
         program += """
 bridge = root.findChild(QObject,'kmsBridgeCheck')
+assert not bridge.property('checked'), 'Optional KMS permission must be selected explicitly'
 outcome = dict(success=True,actions={'kms_bridge':dict(success=True,message='Installed')})
 backend.status.update(kms_bridge_code='missing_capability',kms_bridge_message='Bridge verification failed')
 page.setProperty('applying',True)

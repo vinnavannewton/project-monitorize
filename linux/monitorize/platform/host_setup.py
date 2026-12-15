@@ -103,6 +103,15 @@ def _run_flatpak_setup(command, error):
     return system_setup.parse_system_setup_result(result.returncode, result.stdout, result.stderr, request_id)
 
 
+def remove_flatpak_kms_bridge():
+    blocked = _host_only(flatpak_allowed=True)
+    if blocked:
+        return blocked
+    if not system_setup._is_flatpak():
+        return _failure('Run this action from the Monitorize Flatpak.')
+    return _run_flatpak_setup(*system_setup.setup_helper_command(['--remove-kms-bridge']))
+
+
 def setup_status():
     from monitorize.platform.sunshine_service import get_sunshine_kms_setup_status
     from monitorize.platform.vkms_management import verify

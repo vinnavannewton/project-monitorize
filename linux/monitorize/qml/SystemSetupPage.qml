@@ -49,7 +49,7 @@ Item {
         page.kmsBridgeMessage = status["kms_bridge_message"] || "Installs the small host KMS helper so zero-copy KMS capture works inside Flatpak."
         inputCheck.checked = !page.completedActions["input"] || (!status["input_ready"] && !page.inputLogoutRequired)
         firewallCheck.checked = !page.completedActions["firewall"] || status["firewall_scope_current"] === false
-        kmsBridgeCheck.checked = page.isFlatpak && !page.kmsBridgeReady && !page.kmsBridgeLogoutRequired
+        if (!page.isFlatpak || page.kmsBridgeLogoutRequired) kmsBridgeCheck.checked = false
         if (!setupAvailable) page.statusMessage = status["message"] || "System setup prerequisites need repair."
         else if (page.helperBusy) page.statusMessage = "System setup is still running. Waiting for its verified result…"
         else if (status["interrupted"]) page.statusMessage = status["message"] || "Previous setup was interrupted. Completed steps were recovered; retry verifies any unfinished steps."

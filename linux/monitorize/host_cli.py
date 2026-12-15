@@ -40,6 +40,7 @@ def _parser():
     setup.add_argument('--zone', action='append', metavar='ZONE', help='explicit firewalld zone to authorize')
     setup.add_argument('--vkms', action='store_true', help='authorize passwordless VKMS creation')
     setup.add_argument('--kms', action='store_true', help='authorize KMS capture for the bundled engine')
+    setup.add_argument('--remove-kms-bridge', action='store_true', help='remove the optional Flatpak host KMS bridge')
 
     boot = commands.add_parser('boot', help='configure or control login-screen hosting')
     _json_option(boot)
@@ -249,9 +250,13 @@ def _pair(args):
 
 def _setup(args):
     from monitorize.config.host_config import initialize
-    from monitorize.platform.host_setup import apply_setup, setup_status
+    from monitorize.platform.host_setup import apply_setup, remove_flatpak_kms_bridge, setup_status
 
     selected = args.input or args.firewall or args.vkms or args.kms
+    if args.remove_kms_bridge:
+        if selected or args.status or args.zone:
+            raise ValueError('--remove-kms-bridge must be used by itself.')
+        return remove_flatpak_kms_bridge()
     if args.zone and not args.firewall:
         raise ValueError('--zone requires --firewall.')
     if args.status:

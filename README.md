@@ -196,6 +196,9 @@ compositor. If you choose VKMS, install
 on the host. Streaming from the login screen requires the native Monitorize
 package to provide the systemd, display manager and Sunshine host components.
 
+To remove the optional KMS bridge, stop streaming and run
+`flatpak run com.vinnavan.monitorize setup --remove-kms-bridge` before uninstalling.
+
 ## Contributing
 
 Want to contribute? See the [Contributing guide](https://github.com/vinnavannewton/project-monitorize/wiki/Contributing).

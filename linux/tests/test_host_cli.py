@@ -73,3 +73,14 @@ class HostCliTests(unittest.TestCase):
         self.assertEqual(result, 1)
         self.assertEqual(output['message'], failure['message'])
         self.assertEqual(apply.call_args.kwargs['firewall_zones'], ['home'])
+
+    def test_remove_flatpak_kms_bridge_invokes_the_fixed_host_action(self):
+        response = {'success': True, 'message': 'KMS bridge removed.'}
+        with (patch('monitorize.platform.system_setup._is_flatpak', return_value=True),
+              patch('monitorize.platform.system_setup.flatpak_setup_command',
+                    return_value=(['flatpak-helper'], None)) as command,
+              patch('monitorize.platform.host_setup._run_flatpak_setup', return_value=response)):
+            self.assertEqual(self.run_cli('setup', '--remove-kms-bridge', '--json'), (0, response))
+            result, _ = self.run_cli('setup', '--remove-kms-bridge', '--kms', '--json')
+            self.assertEqual(result, 1)
+        command.assert_called_once_with(['--remove-kms-bridge'])
