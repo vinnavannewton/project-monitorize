@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import csv
 import glob
+import os
 import re
+import shutil
 import subprocess
 from functools import lru_cache
 from pathlib import Path
@@ -20,6 +22,7 @@ _H264_VAAPI_ENCODE = re.compile(
     r"VAEntrypointEnc(?:Slice(?:LP)?|Picture)",
     re.IGNORECASE,
 )
+_NVIDIA_GPU_UUID = re.compile(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 
 
 def normalize_pci_id(value: object) -> str:
@@ -46,6 +49,16 @@ def _run(command: list[str]) -> str:
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return f"{result.stdout}\n{result.stderr}"
+
+
+def _nvidia_smi(*args: str) -> str:
+    command = ["nvidia-smi", *args]
+    if os.path.isfile("/.flatpak-info"):
+        spawn = shutil.which("flatpak-spawn")
+        if not spawn:
+            return ""
+        command = [spawn, "--host", "--directory=/", *command]
+    return _run(command)
 
 
 def _render_nodes_by_pci() -> dict[str, str]:
@@ -105,19 +118,16 @@ def discover_nvidia_h264_gpus() -> tuple[dict, ...]:
     numeric encoder session count distinguishes an encoder-capable GPU from an
     NVIDIA display device whose driver reports the field as unavailable.
     """
-    output = _run(
-        [
-            "nvidia-smi",
-            "--query-gpu=index,pci.bus_id,name,encoder.stats.sessionCount",
-            "--format=csv,noheader,nounits",
-        ]
+    output = _nvidia_smi(
+        "--query-gpu=index,pci.bus_id,uuid,name,encoder.stats.sessionCount",
+        "--format=csv,noheader,nounits",
     )
     render_nodes = _render_nodes_by_pci()
     devices = []
     for row in csv.reader(output.splitlines()):
-        if len(row) != 4:
+        if len(row) != 5:
             continue
-        cuda_index, raw_pci_id, name, encoder_sessions = (
+        cuda_index, raw_pci_id, cuda_uuid, name, encoder_sessions = (
             value.strip() for value in row
         )
         pci_id = normalize_pci_id(raw_pci_id)
@@ -129,6 +139,7 @@ def discover_nvidia_h264_gpus() -> tuple[dict, ...]:
                 "label": f"{name} ({pci_id})",
                 "render_node": render_nodes.get(pci_id, ""),
                 "cuda_index": cuda_index,
+                "cuda_uuid": cuda_uuid if _NVIDIA_GPU_UUID.fullmatch(cuda_uuid) else "",
             }
         )
     return tuple(sorted(devices, key=lambda item: item["id"]))
@@ -155,7 +166,7 @@ def encoding_gpu_options(encoder: object) -> list[dict[str, str]]:
 
 
 def resolve_encoding_gpu(encoder: object, requested_id: object) -> dict | None:
-    """Resolve a saved PCI ID to its current render node and CUDA index."""
+    """Resolve a saved PCI ID to its current render node and CUDA device."""
     pci_id = normalize_pci_id(requested_id)
     if not pci_id:
         return None
@@ -163,3 +174,55 @@ def resolve_encoding_gpu(encoder: object, requested_id: object) -> dict | None:
         (device for device in compatible_gpus(encoder) if device["id"] == pci_id),
         None,
     )
+
+
+def _flatpak_nvidia_encode_versions() -> list[str]:
+    versions: list[str] = []
+    for path in sorted(glob.glob("/usr/lib/*/GL/*/lib/libnvidia-encode.so.*")):
+        suffix = Path(path).name.removeprefix("libnvidia-encode.so.")
+        if suffix and suffix != "1" and re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", suffix):
+            versions.append(suffix)
+    return versions
+
+
+def diagnose_nvidia_encoder_failure(encoder: object = "", log: str = "") -> str:
+    """Return an actionable message when NVENC failed due to a driver/runtime mismatch."""
+    clean_encoder = str(encoder or "").strip().lower()
+    if clean_encoder not in ("nvidia", "nvenc", "nvidia nvenc") and "nvenc" not in str(log or "").lower():
+        return ""
+
+    in_flatpak = os.path.isfile("/.flatpak-info")
+    output = _nvidia_smi("--query-gpu=driver_version", "--format=csv,noheader")
+    if "driver/library version mismatch" in output.lower():
+        if in_flatpak:
+            return (
+                "NVIDIA driver/library version mismatch detected after a system update. "
+                "Reboot your PC and run 'flatpak update' to update the NVIDIA Flatpak runtime, then retry."
+            )
+        return (
+            "NVIDIA driver/library version mismatch detected after a system update. "
+            "Reboot your PC (or update your NVIDIA driver) and retry."
+        )
+
+    if in_flatpak:
+        host_version = ""
+        for line in output.splitlines():
+            candidate = line.strip()
+            if re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", candidate):
+                host_version = candidate
+                break
+        if host_version:
+            sandbox_versions = _flatpak_nvidia_encode_versions()
+            if not sandbox_versions:
+                return (
+                    f"NVIDIA Flatpak runtime extension is missing for host driver {host_version}. "
+                    "Run 'flatpak update' and restart Monitorize."
+                )
+            if host_version not in sandbox_versions:
+                return (
+                    f"NVIDIA Flatpak runtime mismatch (host driver {host_version}, "
+                    f"Flatpak {', '.join(sandbox_versions)}). "
+                    "Run 'flatpak update' and restart Monitorize."
+                )
+
+    return ""

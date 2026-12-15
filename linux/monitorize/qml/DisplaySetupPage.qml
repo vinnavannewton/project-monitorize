@@ -337,24 +337,41 @@ Item {
                         color: theme.textSecondary
                         visible: displayType.currentText === "Extend" && !createOnly.checked
                     }
-                    RowLayout {
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 8
+                        spacing: 6
                         visible: displayType.currentText === "Extend" && !createOnly.checked
-                        CustomComboBox {
-                            id: displayBehavior
-                            objectName: "displayBehaviorSelector"
+                        RowLayout {
                             Layout.fillWidth: true
-                            model: page.displayBehaviorModes.map(function(mode) {
-                                return mode === "virtual_only" ? "Virtual displays only"
-                                    : mode === "primary" ? "Virtual display as primary" : "Extend"
-                            })
-                            onActivated: backend.saveDisplayBehavior(page.displayBehaviorModes[currentIndex])
+                            spacing: 8
+                            CustomComboBox {
+                                id: displayBehavior
+                                objectName: "displayBehaviorSelector"
+                                Layout.fillWidth: true
+                                enabled: page.displayBehaviorModes.length > 1
+                                model: page.displayBehaviorModes.map(function(mode) {
+                                    return mode === "virtual_only" ? "Virtual displays only"
+                                        : mode === "primary" ? "Virtual display as primary" : "Extend"
+                                })
+                                onActivated: backend.saveDisplayBehavior(page.displayBehaviorModes[currentIndex])
+                            }
+                            StartupHelp {
+                                objectName: "displayBehaviorHelp"
+                                hoverOnly: true
+                                helpText: page.displayBehaviorModes.length > 1
+                                    ? qsTr("Extend: Adds a virtual display alongside your existing displays.\n\nVirtual display as primary: Adds a virtual display and makes it the primary display.\n\nVirtual displays only: Disables existing displays and uses only the virtual displays created by Monitorize.")
+                                    : (page.displayBehaviorConfig.reason || qsTr("Only Extend is available for the current display server."))
+                            }
                         }
-                        StartupHelp {
-                            objectName: "displayBehaviorHelp"
-                            hoverOnly: true
-                            helpText: qsTr("Extend: Adds a virtual display alongside your existing displays.\n\nVirtual display as primary: Adds a virtual display and makes it the primary display.\n\nVirtual displays only: Disables existing displays and uses only the virtual displays created by Monitorize.")
+                        Text {
+                            objectName: "displayBehaviorNotice"
+                            visible: page.displayBehaviorModes.length <= 1
+                                && String(page.displayBehaviorConfig.reason || "").length > 0
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            font.pixelSize: 12
+                            color: theme.textMuted
+                            text: String(page.displayBehaviorConfig.reason || "")
                         }
                     }
                     Text {

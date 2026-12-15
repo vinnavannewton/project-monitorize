@@ -21,6 +21,111 @@ OFFICIAL_REMOTES = {
 STATES = {'not_installed', 'working', 'needs_attention', 'restart_required', 'could_not_verify'}
 
 
+def _is_flatpak():
+    return os.path.isfile('/.flatpak-info')
+
+
+def _flatpak_host_prefix():
+    spawn = shutil.which('flatpak-spawn')
+    if not spawn:
+        raise ValueError('flatpak-spawn is not available to access host monitorize-vkms.')
+    return [spawn, '--host', '--directory=/']
+
+
+def _flatpak_host_verify():
+    """Run passive host monitorize-vkms verification through flatpak-spawn."""
+    installed = None
+    try:
+        prefix = _flatpak_host_prefix()
+        probe_script = (
+            "import json, os, shutil, subprocess\n"
+            "from pathlib import Path\n"
+            "env = {k: v for k, v in os.environ.items() if k not in ('PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV')}\n"
+            "env['PATH'] = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\n"
+            "exe = shutil.which('monitorize-vkms', path='/usr/local/bin:/usr/bin:/bin')\n"
+            "version_path = Path('/usr/lib/monitorize-vkms/VERSION')\n"
+            "reboot_path = Path('/var/lib/monitorize-vkms/reboot-required.json')\n"
+            "host_act = Path('/usr/share/dbus-1/system-services/io.github.vinnavannewton.MonitorizeVkms1.service')\n"
+            "installed = bool(exe or version_path.parent.exists() or Path('/sys/module/monitorize_vkms').exists())\n"
+            "if not installed:\n"
+            "    mod = subprocess.run(['modinfo', '-n', 'monitorize_vkms'], capture_output=True, text=True, check=False, timeout=3, env=env)\n"
+            "    installed = mod.returncode == 0\n"
+            "version = version_path.read_text().strip() if version_path.is_file() else ''\n"
+            "reboot = reboot_path.read_text() if reboot_path.is_file() else ''\n"
+            "print(json.dumps({'installed': installed, 'executable': exe or '', 'version': version, 'reboot': reboot, 'host_activation': host_act.is_file()}))\n"
+        )
+        probe = subprocess.run(
+            [*prefix, 'python3', '-I', '-c', probe_script],
+            capture_output=True, text=True, check=False, timeout=10,
+        )
+        if probe.returncode != 0:
+            raise ValueError(probe.stderr.strip() or probe.stdout.strip() or 'Could not inspect host VKMS state.')
+        meta = result_object(probe.stdout)
+        installed = bool(meta.get('installed'))
+        executable = str(meta.get('executable') or '')
+        if not installed:
+            return dict(installed=False, state='not_installed', message='Monitorize VKMS not installed', version='')
+        if not executable:
+            raise ValueError('The VKMS installation is incomplete: its system CLI is missing.')
+
+        completed = subprocess.run(
+            [*prefix, executable, 'verify', '--json'],
+            capture_output=True, text=True, check=False, timeout=20,
+        )
+        if completed.returncode == 2 and 'verify' in completed.stderr:
+            completed = subprocess.run(
+                [*prefix, executable, 'doctor', '--json'],
+                capture_output=True, text=True, check=False, timeout=10,
+            )
+            legacy = result_object(completed.stdout)
+            if type(legacy.get('all_passed')) is not bool or not isinstance(legacy.get('checks'), list):
+                raise ValueError('The installed VKMS diagnostics returned an unsupported response.')
+            checks = [check for check in legacy['checks'] if check.get('name') not in (
+                'Desktop compositor detected', 'Create backend is enabled', 'Live removal backend is enabled')]
+            service = subprocess.run(
+                [*prefix, 'systemctl', 'show', 'monitorize-vkms.service', '--property=ActiveState', '--value'],
+                capture_output=True, text=True, check=False, timeout=3,
+            )
+            module = subprocess.run(
+                [*prefix, 'modinfo', '-F', 'vermagic', 'monitorize_vkms'],
+                capture_output=True, text=True, check=False, timeout=3,
+            )
+            service_state = service.stdout.strip()
+            ready = service_state == 'active' or (service_state == 'inactive' and bool(meta.get('host_activation')))
+            checks.extend([
+                dict(name='Host service ready', status='PASS' if ready else 'FAIL', detail=service_state),
+                dict(name='Running kernel supported',
+                     status='PASS' if module.returncode == 0 and module.stdout.split()[:1] == [os.uname().release] else 'FAIL',
+                     detail=module.stdout.strip()),
+            ])
+            passed = all(check.get('status') == 'PASS' for check in checks)
+            value = dict(installed=True, state='working' if passed else 'needs_attention',
+                         checks=checks, message='Verified — working' if passed else 'Needs attention')
+        else:
+            value = result_object(completed.stdout)
+            if value.get('schema_version') != 1 or value.get('state') not in STATES:
+                raise ValueError('The installed VKMS verifier returned an unsupported response.')
+        if value.get('installed') is False and installed:
+            raise ValueError('VKMS files exist but the installation is incomplete.')
+        value['installed'] = True
+        value['version'] = str(meta.get('version') or '') or value.get('version', '')
+        if meta.get('reboot'):
+            marker = json.loads(meta['reboot'])
+            if marker.get('boot_id') == Path('/proc/sys/kernel/random/boot_id').read_text().strip():
+                value.update(state='restart_required', message='System restart required', reboot_required=True)
+        details = [str(value.get('detail', ''))]
+        details.extend(f"{check.get('name', '')}: {check.get('detail', '')}" for check in value.get('checks', [])
+                       if check.get('status') != 'PASS')
+        details.extend(f"Kernel {record.get('kernel', '')}: {record.get('state', '')} — {record.get('detail', '')}"
+                       for record in value.get('kernel_builds', []) if isinstance(record, dict))
+        value['details'] = '\n'.join(item for item in details if item)
+        value['unprepared_kernel_warning'] = _unprepared_kernel_warning(value.get('kernel_builds'))
+        return value
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return dict(installed=installed, state='could_not_verify', message='Could not verify installation',
+                    details=str(error), version='')
+
+
 def _version_sort_key(name):
     parts = re.split(r'([0-9]+)', str(name))
     return tuple((1, int(part)) if part.isdigit() else (0, part) for part in parts if part)
@@ -80,6 +185,8 @@ def verify():
     """Never use the interactive display/capability APIs for passive checks."""
     installed = None
     try:
+        if _is_flatpak():
+            return _flatpak_host_verify()
         executable = shutil.which('monitorize-vkms', path='/usr/local/bin:/usr/bin:/bin')
         installed = bool(executable or VERSION.parent.exists()
                          or Path('/sys/module/monitorize_vkms').exists())
@@ -144,6 +251,40 @@ def verify():
 
 
 def source_checkout():
+    if _is_flatpak():
+        prefix = _flatpak_host_prefix()
+        reader = (
+            "import os, stat, sys\n"
+            "from pathlib import Path\n"
+            "p = Path(sys.argv[1])\n"
+            "uid = int(sys.argv[2])\n"
+            "try:\n"
+            "    info = p.lstat()\n"
+            "except FileNotFoundError:\n"
+            "    sys.exit(2)\n"
+            "if info.st_uid != 0 or info.st_mode & 0o022 or not stat.S_ISREG(info.st_mode) or info.st_size > 4096:\n"
+            "    sys.exit(3)\n"
+            "try:\n"
+            "    checkout = Path(p.read_text().strip()).resolve(strict=True)\n"
+            "except FileNotFoundError:\n"
+            "    sys.exit(4)\n"
+            "if not checkout.is_dir() or checkout.stat().st_uid != uid:\n"
+            "    sys.exit(5)\n"
+            "sys.stdout.write(str(checkout))\n"
+        )
+        res = subprocess.run([*prefix, 'python3', '-I', '-c', reader, str(SOURCE_RECORD), str(os.getuid())],
+                             capture_output=True, text=True, check=False, timeout=5)
+        if res.returncode == 2:
+            raise ValueError('VKMS has no recorded source checkout. Rerun its source installer to record the location.')
+        if res.returncode == 3:
+            raise ValueError('The recorded VKMS source location is unsafe.')
+        if res.returncode == 4:
+            raise ValueError('The recorded VKMS checkout is missing or moved. Restore its location before updating.')
+        if res.returncode == 5:
+            raise ValueError('The recorded VKMS checkout must belong to your user.')
+        if res.returncode != 0 or not res.stdout.strip():
+            raise ValueError('Could not read the recorded VKMS source location from the host.')
+        return Path(res.stdout.strip())
     try:
         info = SOURCE_RECORD.lstat()
     except FileNotFoundError:
@@ -160,9 +301,15 @@ def source_checkout():
 
 
 def git(checkout, *args, timeout=15):
-    environment = {**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GIT_SSH_COMMAND': 'ssh -oBatchMode=yes'}
-    result = subprocess.run(['git', '-C', str(checkout), *args], capture_output=True,
-                            text=True, check=False, timeout=timeout, env=environment)
+    if _is_flatpak():
+        prefix = _flatpak_host_prefix()
+        cmd = [*prefix, '--env=GIT_TERMINAL_PROMPT=0', '--env=GIT_SSH_COMMAND=ssh -oBatchMode=yes',
+               'git', '-C', str(checkout), *args]
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=timeout)
+    else:
+        environment = {**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GIT_SSH_COMMAND': 'ssh -oBatchMode=yes'}
+        result = subprocess.run(['git', '-C', str(checkout), *args], capture_output=True,
+                                text=True, check=False, timeout=timeout, env=environment)
     if result.returncode:
         raise ValueError((result.stderr or result.stdout or 'Git failed.').strip()[-2048:])
     return result.stdout.strip()
@@ -170,6 +317,41 @@ def git(checkout, *args, timeout=15):
 
 def installed_source_matches(checkout):
     """Check installed files independently of the checkout's current HEAD."""
+    if _is_flatpak():
+        try:
+            prefix = _flatpak_host_prefix()
+        except ValueError:
+            return False
+        checker = (
+            "import re, sys\n"
+            "from pathlib import Path\n"
+            "checkout = Path(sys.argv[1])\n"
+            "version_path = Path(sys.argv[2])\n"
+            "try:\n"
+            "    if version_path.read_bytes() != (checkout / 'VERSION').read_bytes():\n"
+            "        sys.exit(1)\n"
+            "    version = version_path.read_text().strip()\n"
+            "    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.+_-]*', version):\n"
+            "        sys.exit(1)\n"
+            "    staged = Path('/usr/src') / f'monitorize-vkms-{version}'\n"
+            "    module_files = [checkout / 'dkms.conf', checkout / 'src/vkms/Makefile',\n"
+            "                    checkout / 'scripts/probe-drm-atomic-api.sh']\n"
+            "    module_files.extend((checkout / 'src/vkms').glob('*.[ch]'))\n"
+            "    if any(source.read_bytes() != (staged / source.relative_to(checkout)).read_bytes()\n"
+            "           for source in module_files if source.name != 'vkms_oot_features.h'):\n"
+            "        sys.exit(1)\n"
+            "    sources = list((checkout / 'monitorize_vkms').glob('*.py'))\n"
+            "    ok = bool(sources) and all(\n"
+            "        source.read_bytes() == (version_path.parent / 'monitorize_vkms' / source.name).read_bytes()\n"
+            "        for source in sources\n"
+            "    )\n"
+            "    sys.exit(0 if ok else 1)\n"
+            "except OSError:\n"
+            "    sys.exit(1)\n"
+        )
+        res = subprocess.run([*prefix, 'python3', '-I', '-c', checker, str(checkout), str(VERSION)],
+                             capture_output=True, text=True, check=False, timeout=10)
+        return res.returncode == 0
     try:
         if VERSION.read_bytes() != (checkout / 'VERSION').read_bytes():
             return False
@@ -192,12 +374,23 @@ def installed_source_matches(checkout):
         return False
 
 
+def _host_file_exists(path):
+    if _is_flatpak():
+        prefix = _flatpak_host_prefix()
+        res = subprocess.run([*prefix, 'test', '-f', str(path)],
+                             capture_output=True, text=True, check=False, timeout=5)
+        return res.returncode == 0
+    return Path(path).is_file()
+
+
 def prepare_update(log=lambda text: None, *, reinstall=False):
     """Validate source, optionally fetch, before session interruption or root access."""
     if os.geteuid() == 0:
         raise ValueError('Run Monitorize as your normal desktop user.')
     checkout = source_checkout()
-    if (Path(git(checkout, 'rev-parse', '--show-toplevel')).resolve() != checkout
+    toplevel = git(checkout, 'rev-parse', '--show-toplevel')
+    toplevel_matches = (toplevel == str(checkout)) if _is_flatpak() else (Path(toplevel).resolve() == checkout)
+    if (not toplevel_matches
             or git(checkout, 'remote', 'get-url', 'origin') not in OFFICIAL_REMOTES
             or git(checkout, 'branch', '--show-current') != 'main'):
         raise ValueError('Update requires the official Monitorize VKMS main checkout.')
@@ -213,7 +406,7 @@ def prepare_update(log=lambda text: None, *, reinstall=False):
     revision = git(checkout, 'rev-parse', 'HEAD')
     if not re.fullmatch('[0-9a-f]{40}', revision):
         raise ValueError('Invalid VKMS source revision.')
-    if not (checkout / 'monitorize_vkms/managed_install.py').is_file():
+    if not _host_file_exists(checkout / 'monitorize_vkms/managed_install.py'):
         raise ValueError('This VKMS source version does not support graphical updates. Update it using its README first.')
     up_to_date = not reinstall and previous_revision == revision and installed_source_matches(checkout)
     if not up_to_date:
@@ -223,12 +416,25 @@ def prepare_update(log=lambda text: None, *, reinstall=False):
 
 def install_update(prepared, log=lambda text: None, *, resume_expired=False):
     """No timeout on authorized installation; the process owns rollback/completion."""
-    pkexec = shutil.which('pkexec')
-    if not pkexec:
-        return dict(success=False, message='Polkit is required for graphical updates.')
-    command = [pkexec, '/usr/bin/python3', '-I', '-B',
-               str(Path(prepared['checkout']) / 'monitorize_vkms/managed_install.py'),
-               'resume-expired' if resume_expired else 'install', '--revision', prepared['revision']]
+    if _is_flatpak():
+        try:
+            prefix = _flatpak_host_prefix()
+        except ValueError as exc:
+            return dict(success=False, message=str(exc))
+        check = subprocess.run([*prefix, 'sh', '-c', 'command -v pkexec'],
+                               capture_output=True, text=True, check=False, timeout=5)
+        if check.returncode != 0 or not check.stdout.strip():
+            return dict(success=False, message='Polkit is required on the host for graphical updates.')
+        command = [*prefix, 'pkexec', '--disable-internal-agent', '/usr/bin/python3', '-I', '-B',
+                   str(Path(prepared['checkout']) / 'monitorize_vkms/managed_install.py'),
+                   'resume-expired' if resume_expired else 'install', '--revision', prepared['revision']]
+    else:
+        pkexec = shutil.which('pkexec')
+        if not pkexec:
+            return dict(success=False, message='Polkit is required for graphical updates.')
+        command = [pkexec, '/usr/bin/python3', '-I', '-B',
+                   str(Path(prepared['checkout']) / 'monitorize_vkms/managed_install.py'),
+                   'resume-expired' if resume_expired else 'install', '--revision', prepared['revision']]
     from monitorize.platform.polkit_agent import agent_missing, start_agent
     for attempt in range(2):
         lines = ''

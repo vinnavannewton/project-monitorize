@@ -58,8 +58,11 @@ def get_local_ip():
     import socket
 
     try:
+        command = ["ip", "-4", "-o", "addr", "show", "scope", "global"]
+        if os.path.isfile("/.flatpak-info"):
+            command = ["flatpak-spawn", "--host", "--directory=/", *command]
         addresses = subprocess.check_output(
-            ["ip", "-4", "-o", "addr", "show", "scope", "global"],
+            command,
             text=True,
             timeout=1,
         ).splitlines()

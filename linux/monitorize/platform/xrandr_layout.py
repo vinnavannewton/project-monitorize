@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -99,7 +100,10 @@ class XrandrLayout:
         return bool(output.get('connected') and output.get('enabled'))
 
     def run(self, *args):
-        result = subprocess.run(['xrandr', *args], capture_output=True, text=True, timeout=5, check=True)
+        command = ['xrandr', *args]
+        if os.path.isfile('/.flatpak-info'):
+            command = ['flatpak-spawn', '--host', '--directory=/', *command]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=5, check=True)
         if len(result.stdout) > 1048576:
             raise ValueError('XRandR response exceeds its bound.')
         return result.stdout

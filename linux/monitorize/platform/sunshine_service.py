@@ -427,13 +427,254 @@ def find_sunshine_command(instance: int = 1) -> list[str] | None:
     return candidates[0] if candidates else None
 
 
+FLATPAK_KMS_BRIDGE_CANDIDATES = (
+    "/usr/local/libexec/monitorize/monitorize-kms-bridge",
+    "/var/lib/monitorize/bin/monitorize-kms-bridge",
+)
+FLATPAK_BUNDLED_KMS_BRIDGE_SHA256 = "/app/share/monitorize/flatpak-host-setup/monitorize-kms-bridge.sha256"
+
+
+def _bundled_flatpak_kms_bridge_sha256() -> str:
+    try:
+        line = Path(FLATPAK_BUNDLED_KMS_BRIDGE_SHA256).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    token = line.split()[0].lower() if line else ""
+    return token if re.fullmatch(r"[0-9a-f]{64}", token) else ""
+
+
+def get_flatpak_kms_bridge_status() -> dict:
+    """Verify the optional host monitorize-kms-bridge helper from inside Flatpak."""
+    spawn = shutil.which("flatpak-spawn")
+    if not spawn:
+        return {
+            "binary": "",
+            "code": "missing_utility",
+            "ready": False,
+            "message": "KMS capture in Flatpak requires flatpak-spawn to reach the host KMS bridge.",
+        }
+
+    expected_sha = _bundled_flatpak_kms_bridge_sha256()
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_sha):
+        return {
+            "binary": "",
+            "code": "check_failed",
+            "ready": False,
+            "message": "The Flatpak is missing a valid KMS bridge checksum. Reinstall the package.",
+        }
+    probe_script = (
+        "import ctypes, hashlib, json, os, re, shutil, stat, subprocess, sys\n"
+        "from pathlib import Path\n"
+        "expected_sha, *candidates = sys.argv[1:]\n"
+        "getcap = shutil.which('getcap', path='/usr/sbin:/usr/bin:/sbin:/bin')\n"
+        "def check_cap_libcap(raw):\n"
+        "    try:\n"
+        "        lib = ctypes.CDLL('libcap.so.2', use_errno=True)\n"
+        "        lib.cap_get_file.argtypes = [ctypes.c_char_p]\n"
+        "        lib.cap_get_file.restype = ctypes.c_void_p\n"
+        "        lib.cap_get_flag.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]\n"
+        "        lib.cap_free.argtypes = [ctypes.c_void_p]\n"
+        "    except OSError:\n"
+        "        return None\n"
+        "    caps = lib.cap_get_file(os.fsencode(raw))\n"
+        "    if not caps:\n"
+        "        err = ctypes.get_errno()\n"
+        "        return False if err in (0, 61) else None\n"
+        "    try:\n"
+        "        flag = ctypes.c_int()\n"
+        "        if lib.cap_get_flag(caps, 21, 1, ctypes.byref(flag)) != 0:\n"
+        "            return False\n"
+        "        return flag.value == 1\n"
+        "    finally:\n"
+        "        lib.cap_free(caps)\n"
+        "found = None\n"
+        "for raw in candidates:\n"
+        "    path = Path(raw)\n"
+        "    try:\n"
+        "        info = path.lstat()\n"
+        "    except OSError:\n"
+        "        continue\n"
+        "    def trusted(metadata, directory=False):\n"
+        "        valid = stat.S_ISDIR if directory else stat.S_ISREG\n"
+        "        return valid(metadata.st_mode) and metadata.st_uid == 0 and not metadata.st_mode & 0o022\n"
+        "    try:\n"
+        "        safe = trusted(info) and not info.st_mode & 0o007 and all(\n"
+        "            trusted(parent.lstat(), True) for parent in path.parents)\n"
+        "    except OSError:\n"
+        "        safe = False\n"
+        "    if not safe:\n"
+        "        if found is None:\n"
+        "            found = {'binary': raw, 'unsafe': True}\n"
+        "        continue\n"
+        "    executable = os.access(raw, os.X_OK)\n"
+        "    sha = ''\n"
+        "    if os.access(raw, os.R_OK):\n"
+        "        try:\n"
+        "            sha = hashlib.sha256(path.read_bytes()).hexdigest()\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "    if not sha:\n"
+        "        try:\n"
+        "            checksum = Path(raw + '.sha256')\n"
+        "            if not trusted(checksum.lstat()):\n"
+        "                raise OSError('Unsafe bridge checksum')\n"
+        "            line = checksum.read_text(encoding='utf-8').strip()\n"
+        "            sha = line.split()[0].lower() if line else ''\n"
+        "        except OSError:\n"
+        "            pass\n"
+        "    cap_ok = False\n"
+        "    cap_err = ''\n"
+        "    libcap_result = check_cap_libcap(raw)\n"
+        "    if libcap_result is not None:\n"
+        "        cap_ok = bool(libcap_result)\n"
+        "    elif not getcap:\n"
+        "        cap_err = 'missing_getcap'\n"
+        "    else:\n"
+        "        res = subprocess.run([getcap, '--', raw], capture_output=True, text=True, check=False, timeout=3)\n"
+        "        if res.returncode != 0:\n"
+        "            cap_err = res.stderr.strip() or 'getcap failed'\n"
+        "        else:\n"
+        "            cap_ok = bool(re.search(r'\\b(?:cap_[a-z0-9_]+,)*cap_sys_admin(?:,cap_[a-z0-9_]+)*=[eip]*p[eip]*\\b', res.stdout.lower()))\n"
+        "    runtime_ready = None\n"
+        "    if executable and cap_ok and sha == expected_sha:\n"
+        "        try:\n"
+        "            runtime_ready = subprocess.run([raw, '--check'], stdin=subprocess.DEVNULL,\n"
+        "                capture_output=True, timeout=2, check=False).returncode == 0\n"
+        "        except (OSError, subprocess.TimeoutExpired):\n"
+        "            runtime_ready = False\n"
+        "    candidate = {\n"
+        "        'binary': raw,\n"
+        "        'uid': info.st_uid,\n"
+        "        'mode': stat.S_IMODE(info.st_mode),\n"
+        "        'executable': executable,\n"
+        "        'cap_ok': cap_ok,\n"
+        "        'runtime_ready': runtime_ready,\n"
+        "        'cap_err': cap_err,\n"
+        "        'sha256': sha,\n"
+        "    }\n"
+        "    if runtime_ready:\n"
+        "        found = candidate\n"
+        "        break\n"
+        "    if found is None or found.get('unsafe'):\n"
+        "        found = candidate\n"
+        "print(json.dumps(found))\n"
+    )
+    try:
+        result = subprocess.run(
+            [spawn, "--host", "--directory=/", "/usr/bin/python3", "-I", "-c", probe_script,
+             expected_sha, *FLATPAK_KMS_BRIDGE_CANDIDATES],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {
+            "binary": "",
+            "code": "check_failed",
+            "ready": False,
+            "message": f"Could not inspect host KMS capture bridge: {exc}",
+        }
+    if result.returncode != 0:
+        detail = result.stderr.strip() or result.stdout.strip() or "host probe failed"
+        return {
+            "binary": "",
+            "code": "check_failed",
+            "ready": False,
+            "message": f"Could not inspect host KMS capture bridge: {detail}",
+        }
+    try:
+        info = json.loads(result.stdout.strip() or "null")
+    except ValueError:
+        return {
+            "binary": "",
+            "code": "check_failed",
+            "ready": False,
+            "message": "Host KMS capture bridge probe returned an invalid response.",
+        }
+    if not isinstance(info, dict):
+        return {
+            "binary": "",
+            "code": "missing_bridge",
+            "ready": False,
+            "message": "KMS capture in Flatpak requires installing the host monitorize-kms-bridge helper.",
+        }
+    bridge_path = str(info.get("binary") or "")
+    if info.get("unsafe") or info.get("uid") != 0 or (int(info.get("mode", 0)) & 0o027):
+        return {
+            "binary": bridge_path,
+            "code": "unsafe_bridge",
+            "ready": False,
+            "message": "The host monitorize-kms-bridge helper has unsafe ownership or permissions. Re-authorize KMS bridge setup.",
+        }
+    if info.get("cap_err") == "missing_getcap":
+        return {
+            "binary": bridge_path,
+            "code": "missing_utility",
+            "ready": False,
+            "message": "KMS capture requires libcap or the getcap utility on the host to verify monitorize-kms-bridge.",
+        }
+    if info.get("cap_err"):
+        return {
+            "binary": bridge_path,
+            "code": "check_failed",
+            "ready": False,
+            "message": f"Could not verify monitorize-kms-bridge capabilities: {info['cap_err']}",
+        }
+    if not info.get("cap_ok"):
+        return {
+            "binary": bridge_path,
+            "code": "missing_capability",
+            "ready": False,
+            "message": "The host monitorize-kms-bridge helper lacks cap_sys_admin+p. Re-authorize KMS bridge setup.",
+        }
+    if info.get("sha256") != expected_sha:
+        return {
+            "binary": bridge_path,
+            "code": "outdated_bridge",
+            "ready": False,
+            "message": "The host monitorize-kms-bridge helper does not match this Flatpak version. Re-authorize KMS bridge setup to update it.",
+        }
+    if info.get("executable") is False:
+        return {
+            "binary": bridge_path,
+            "code": "logout_required",
+            "ready": False,
+            "message": "Log out and back in so your session can execute monitorize-kms-bridge (monitorize-kms group membership).",
+        }
+    if info.get("runtime_ready") is False:
+        return {
+            "binary": bridge_path,
+            "code": "check_failed",
+            "ready": False,
+            "message": "The host could not start the KMS bridge with its required capability. "
+                       "Check the monitorize-kms group and whether the helper filesystem permits file capabilities.",
+        }
+    return {
+        "binary": bridge_path,
+        "code": "ready",
+        "ready": True,
+        "message": f"KMS capture bridge is ready ({bridge_path}).",
+    }
+
+
+def find_flatpak_kms_bridge() -> str | None:
+    """Return the verified host monitorize-kms-bridge path when ready inside Flatpak."""
+    status = get_flatpak_kms_bridge_status()
+    return status["binary"] if status.get("code") == "ready" and status.get("binary") else None
+
+
 def get_sunshine_kms_setup_error(instance: int = 1) -> str:
     """Explain a missing capability before starting a KMS capture session."""
-    return get_sunshine_kms_setup_status(instance)["message"]
+    status = get_sunshine_kms_setup_status(instance)
+    return "" if status.get("code") == "ready" else str(status.get("message") or "")
 
 
 def get_sunshine_kms_setup_status(instance: int = 1, binary: str | None = None) -> dict:
     """Distinguish missing permission from an unavailable executable or failed check."""
+    if binary is None and os.path.isfile("/.flatpak-info"):
+        return get_flatpak_kms_bridge_status()
     command = [binary] if binary else find_sunshine_command(instance)
     result_info = {"binary": command[0] if command else "", "code": "ready", "message": ""}
     def failure(code, message):
@@ -602,7 +843,7 @@ def get_sunshine_pipewire_node(instance: int = 1) -> int | None:
 
 
 def _enrolled_manual_identity(instance):
-    if instance != 1:
+    if instance != 1 or os.path.isfile("/.flatpak-info"):
         return None
     from monitorize.remote_login.settings import SETTINGS, read_settings
     if not SETTINGS.exists():
@@ -672,6 +913,19 @@ def start_sunshine(
         height=height,
     )
 
+    effective_extra_env = {str(key): str(value) for key, value in (extra_environment or {}).items()}
+    if (
+        not settings_only
+        and os.path.isfile("/.flatpak-info")
+        and "MONITORIZE_KMS_BRIDGE_CMD" not in effective_extra_env
+        and not os.environ.get("MONITORIZE_KMS_BRIDGE_CMD")
+    ):
+        saved_capture = str(get_saved_sunshine_config(instance).get("capture", "")).strip().lower()
+        if saved_capture == "kms":
+            bridge_path = find_flatpak_kms_bridge()
+            if bridge_path:
+                effective_extra_env["MONITORIZE_KMS_BRIDGE_CMD"] = bridge_path
+
     if is_sunshine_running(instance):
         target_node = _SUNSHINE_PIPEWIRE_NODES.get(instance)
         running_proc = _SUNSHINE_PROCESSES.get(instance) or (_SUNSHINE_PROCESS if instance == 1 else None)
@@ -686,31 +940,38 @@ def start_sunshine(
                     if target_node
                     else any(entry.startswith(b"SUNSHINE_PIPEWIRE_NODE=") for entry in env_data)
                 )
-                for key, value in (extra_environment or {}).items():
-                    requested_value = f"{key}={value}".encode()
-                    if requested_value not in env_data:
-                        needs_restart = True
+                requested = {key: os.environ.get(key) for key in (
+                    "CUDA_VISIBLE_DEVICES", "MONITORIZE_KMS_BRIDGE_CMD", "MONITORIZE_KMS_BRIDGE_FD",
+                )}
+                requested.update(effective_extra_env)
+                for key, value in requested.items():
+                    prefix = f"{key}=".encode()
+                    if value is None:
+                        needs_restart |= any(entry.startswith(prefix) for entry in env_data)
+                    else:
+                        needs_restart |= prefix + value.encode() not in env_data
+                    if needs_restart:
                         break
             except OSError:
                 needs_restart = True
         if needs_restart:
-            stopped = stop_sunshine(instance, clear_pipewire_node=False)
+            stopped = stop_sunshine(instance, clear_pipewire_node=False, clear_output_name=False)
             if not stopped[0]:
                 return stopped
         else:
             return True, f"Sunshine instance {instance} is already running."
 
     candidates = get_sunshine_candidates(instance)
-    if ((extra_environment or {}).get("MONITORIZE_CONTROL_SOCKET")
-            or (extra_environment or {}).get("MONITORIZE_REQUIRE_EXACT_OUTPUT") == "1"):
+    if (effective_extra_env.get("MONITORIZE_CONTROL_SOCKET")
+            or effective_extra_env.get("MONITORIZE_REQUIRE_EXACT_OUTPUT") == "1"):
         candidates = [cmd for cmd in candidates if sunshine_supports_client_display_protocol(cmd[0])]
         if not candidates:
             return False, "Rebuild or install Monitorize Sunshine with client display protocol v1."
-    if (extra_environment or {}).get('MONITORIZE_REQUIRE_CODEC_NEGOTIATION') == '1':
+    if effective_extra_env.get('MONITORIZE_REQUIRE_CODEC_NEGOTIATION') == '1':
         candidates = [cmd for cmd in candidates if sunshine_supports_client_display_protocol(cmd[0], b'MONITORIZE_CODEC_NEGOTIATION=1')]
         if not candidates:
             return False, 'Rebuild or install Monitorize Sunshine with codec negotiation protocol v1.'
-    if (extra_environment or {}).get('MONITORIZE_REQUIRE_LAYOUT_RECOVERY') == '1':
+    if effective_extra_env.get('MONITORIZE_REQUIRE_LAYOUT_RECOVERY') == '1':
         candidates = [cmd for cmd in candidates if sunshine_supports_client_display_protocol(cmd[0], b'MONITORIZE_LAYOUT_RECOVERY=1')]
         if not candidates:
             return False, 'Rebuild or install Monitorize Sunshine with layout recovery protocol v1.'
@@ -725,7 +986,7 @@ def start_sunshine(
     except OSError:
         pass
     env = dict(os.environ)
-    env.update({str(key): str(value) for key, value in (extra_environment or {}).items()})
+    env.update(effective_extra_env)
     env["SUNSHINE_CONFIG_DIR"] = config_dir
     env["MONITORIZE_DESKTOP_CONFIG_HOME"] = config_home
     env["MONITORIZE_INPUT_INSTANCE"] = str(instance)

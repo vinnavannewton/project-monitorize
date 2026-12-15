@@ -2,6 +2,7 @@ import copy
 import unittest
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 from monitorize.platform.networkmanager_boot_wifi import WifiOperations, NmProblem
 from linux.tests.test_boot_wifi_settings import profile
 
@@ -40,6 +41,12 @@ class BootWifiClientTest(unittest.TestCase):
         self.assertEqual(result['profiles'][0]['uuid'],UUID)
         self.assertTrue(result['profiles'][0]['active'])
         self.assertEqual(self.bus.writes,[])
+
+    def test_flatpak_uses_the_same_versioned_networkmanager_operations(self):
+        with patch('os.path.isfile', return_value=True):
+            self.assertEqual(self.ops.discover()['profiles'][0]['uuid'], UUID)
+            self.assertTrue(self.ops.configure(UUID, '2', 'test-password')['success'])
+        self.assertEqual(len(self.bus.writes), 1)
 
     def test_exact_profile_update_and_no_other_mutating_methods(self):
         result=self.ops.configure(UUID,'2','test-password')

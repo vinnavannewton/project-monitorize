@@ -8,15 +8,21 @@ from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 
+from monitorize.desktop.flatpak_runtime import InstanceLock, desktop_file_name, flatpak_runtime_directory
 from monitorize.platform.utils import ASSETS_DIR, LINUX_DIR
 
 TRAY_SERVER = 'monitorize-tray-agent'
 
 
+def _tray_server_name():
+    directory = flatpak_runtime_directory()
+    return str(directory / TRAY_SERVER) if directory is not None else TRAY_SERVER
+
+
 def dismiss_tray_agent():
     """Transfer tray ownership to the full app without touching its session."""
     socket = QLocalSocket()
-    socket.connectToServer(TRAY_SERVER)
+    socket.connectToServer(_tray_server_name())
     if socket.waitForConnected(250):
         socket.write(b'quit')
         socket.waitForBytesWritten(250)
@@ -25,15 +31,36 @@ def dismiss_tray_agent():
 
 
 def _claim_tray(app):
+    server_name = _tray_server_name()
+    lock = None
+    directory = flatpak_runtime_directory()
+    if directory is not None:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = InstanceLock(directory / "monitorize-tray.lock")
+        if not lock.tryLock():
+            return None
     socket = QLocalSocket()
-    socket.connectToServer(TRAY_SERVER)
+    socket.connectToServer(server_name)
     if socket.waitForConnected(250):
+        if lock is not None:
+            lock.unlock()
         return None
-    QLocalServer.removeServer(TRAY_SERVER)
+    if socket.error() not in (
+        QLocalSocket.LocalSocketError.ServerNotFoundError,
+        QLocalSocket.LocalSocketError.ConnectionRefusedError,
+    ):
+        if lock is not None:
+            lock.unlock()
+        return None
+    QLocalServer.removeServer(server_name)
     server = QLocalServer(app)
     server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
-    if not server.listen(TRAY_SERVER):
+    if not server.listen(server_name):
+        if lock is not None:
+            lock.unlock()
         return None
+    if lock is not None:
+        server.destroyed.connect(lock.unlock)
 
     def accept():
         while server.hasPendingConnections():
@@ -95,7 +122,7 @@ class TrayAgent:
 def main():
     app = QApplication(sys.argv)
     app.setApplicationName("Monitorize")
-    app.setDesktopFileName("monitorize")
+    app.setDesktopFileName(desktop_file_name())
     QApplication.setQuitOnLastWindowClosed(False)
     server = _claim_tray(app)
     if server is None:

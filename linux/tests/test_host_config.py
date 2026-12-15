@@ -103,6 +103,35 @@ class HostConfigTest(unittest.TestCase):
         host_config.reload_config()
         self.assertFalse(host_config.autostart.is_enabled())
 
+    def test_flatpak_startup_launches_selected_branch_from_host_autostart(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        host_config_dir = root / "host"
+        self.enterContext(patch.dict("os.environ", HOST_XDG_CONFIG_HOME=str(host_config_dir)))
+        flatpak_info = root / ".flatpak-info"
+        flatpak_info.write_text("[Instance]\narch=x86_64\nbranch=beta\n", encoding="utf-8")
+        self.enterContext(patch.object(host_config.autostart, "FLATPAK_INFO", flatpak_info))
+        native_entry = host_config_dir / "autostart" / "monitorize.desktop"
+        native_entry.parent.mkdir(parents=True)
+        native_entry.write_text("[Desktop Entry]\nExec=monitorize --tray-agent\n", encoding="utf-8")
+
+        document = self.read()
+        document["startup"]["desktop"] = True
+        self.write(document)
+        host_config.reload_config()
+        flatpak_entry = native_entry.with_name("com.vinnavan.monitorize.desktop")
+        self.assertIn(
+            "Exec=/usr/bin/flatpak run --arch=x86_64 --branch=beta com.vinnavan.monitorize --tray-agent\n",
+            flatpak_entry.read_text(encoding="utf-8"),
+        )
+        self.assertTrue(host_config.autostart.is_enabled())
+        self.assertFalse((self.path.parent / "autostart").exists())
+
+        document["startup"]["desktop"] = False
+        self.write(document)
+        host_config.reload_config()
+        self.assertFalse(flatpak_entry.exists())
+        self.assertTrue(native_entry.is_file())
+
     def test_advanced_options_are_staged_without_restarting_sunshine(self):
         path = Path(get_sunshine_config_path(2))
         path.parent.mkdir(parents=True)

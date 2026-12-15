@@ -28,13 +28,13 @@ class SunshineOnlyPackagingTest(unittest.TestCase):
             "external/sunshine/packaging/linux/flatpak/modules/ffmpeg.json",
             manifest,
         )
-        self.assertIn("v2026.905.170812", ffmpeg_module)
+        self.assertIn("v2026.1017.131201", ffmpeg_module)
         self.assertIn(
-            "880f0b9983ea9b55a6cceb2e5afa6388e256751f3cac2baf4ef0cf6eedc57aea",
+            "b2de5119cb0ab89cb6038acb75299b213f97a0c79d34557068add639511f8815",
             ffmpeg_module,
         )
         self.assertIn(
-            "096069f2737a93ff44ba6445b700213708ab1fec01fd015e528a47845b5fde46",
+            "fa6ca8f716922ebd4be222647bf972ec050af145406186787c43bfa0353f0a1d",
             ffmpeg_module,
         )
 

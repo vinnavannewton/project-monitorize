@@ -6,6 +6,8 @@ import os
 import subprocess
 import time
 
+from monitorize.platform.session_layout import kde_output_logical_size
+
 
 KSCREEN_QUERY = ["kscreen-doctor", "-j"]
 KSCREEN_ATTEMPTS = 40
@@ -231,17 +233,32 @@ def _position(output):
 
 
 def _logical_width(output):
+    width, _height = kde_output_logical_size(output)
+    if width > 0:
+        return width
     size = output.get("size") or {}
-    width = float(size.get("width") or 0)
-    scale = float(output.get("scale") or 1)
-    if width <= 0 or scale <= 0:
+    try:
+        raw_w = float(size.get("width") or 0)
+        scale = float(output.get("scale") or 1)
+    except (TypeError, ValueError):
         return 0
-    return math.ceil(width / scale)
+    if not all(math.isfinite(value) and value > 0 for value in (raw_w, scale)):
+        return 0
+    return math.ceil(raw_w / scale)
+
+
+def _outputs_overlap(output_a, output_b):
+    ax, ay = _position(output_a)
+    bx, by = _position(output_b)
+    aw, ah = kde_output_logical_size(output_a)
+    bw, bh = kde_output_logical_size(output_b)
+    if aw > 0 and ah > 0 and bw > 0 and bh > 0:
+        return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
+    return (ax, ay) == (bx, by)
 
 
 def _extension_position(output, outputs):
-    """Return a safe position when KWin restored mirroring or an exact overlap."""
-    current = _position(output)
+    """Return a safe position when KWin restored mirroring or an overlapping geometry."""
     output_id = output.get("id")
     output_name = output.get("name")
     others = [
@@ -252,15 +269,19 @@ def _extension_position(output, outputs):
             and candidate.get("name") == output_name
         )
     ]
-    overlaps = any(_position(candidate) == current for candidate in others)
+    overlaps = any(_outputs_overlap(output, candidate) for candidate in others)
     if not others or not (_has_replication_source(output) or overlaps):
         return None
 
-    right_edge = max(
-        _position(candidate)[0] + _logical_width(candidate)
-        for candidate in others
-    )
-    return right_edge, 0
+    right_edge = None
+    anchor_y = 0
+    for candidate in others:
+        cx, cy = _position(candidate)
+        edge = cx + (_logical_width(candidate) or 1920)
+        if right_edge is None or edge > right_edge:
+            right_edge = edge
+            anchor_y = cy
+    return (0 if right_edge is None else right_edge), anchor_y
 
 
 def _runtime_output_key(output):
@@ -315,6 +336,59 @@ def wait_for_new_kde_output(
     return _wait_for(added_snapshot, attempts, delay)
 
 
+def _output_priority(output):
+    try:
+        value = int(output.get("priority") or 0)
+    except (TypeError, ValueError):
+        return 0
+    return value if value > 0 else 0
+
+
+def _extend_priority_settings(output, observed_outputs):
+    """Restore physical primary priority if KWin gave the virtual output priority 1."""
+    if os.environ.get("MONITORIZE_DISPLAY_BEHAVIOR", "extend") != "extend":
+        return []
+    output_key = _runtime_output_key(output)
+    output_selector = str(output.get("id") if output.get("id") is not None else output.get("name") or "")
+    if not output_selector:
+        return []
+    virtual_prio = _output_priority(output)
+    others = [
+        candidate for candidate in observed_outputs
+        if _runtime_output_key(candidate) != output_key
+        and candidate.get("connected", True)
+    ]
+    if not others:
+        return []
+    active_others = [candidate for candidate in others if _active(candidate)]
+    commands = []
+    if not active_others:
+        target_others = sorted(
+            others,
+            key=lambda candidate: (_output_priority(candidate) or 999, str(candidate.get("name") or "")),
+        )
+        commands = [
+            f"output.{candidate.get('id') if candidate.get('id') is not None else candidate.get('name')}.enable"
+            for candidate in target_others
+        ]
+    else:
+        if virtual_prio <= 0:
+            return []
+        min_other_prio = min((_output_priority(candidate) for candidate in active_others if _output_priority(candidate) > 0), default=0)
+        if not (virtual_prio == 1 or min_other_prio == 0 or virtual_prio <= min_other_prio):
+            return []
+        target_others = sorted(
+            active_others,
+            key=lambda candidate: (_output_priority(candidate) or 999, str(candidate.get("name") or "")),
+        )
+    for index, candidate in enumerate(target_others):
+        selector = str(candidate.get("id") if candidate.get("id") is not None else candidate.get("name") or "")
+        if selector:
+            commands.append(f"output.{selector}.priority.{index + 1}")
+    commands.append(f"output.{output_selector}.priority.{len(target_others) + 1}")
+    return commands
+
+
 def repair_kde_extended_topology(
     output,
     observed_outputs,
@@ -331,6 +405,7 @@ def repair_kde_extended_topology(
     if repair_position is not None:
         x, y = repair_position
         settings.append(f"output.{output_selector}.position.{x},{y}")
+    settings.extend(_extend_priority_settings(output, observed_outputs))
 
     error = _run_kscreen(*settings)
     if error:
@@ -447,6 +522,7 @@ def configure_native_virtual_output(
     if repair_position is not None:
         x, y = repair_position
         settings.append(f"output.{output_selector}.position.{x},{y}")
+    settings.extend(_extend_priority_settings(output, observed_outputs))
     error = _run_kscreen(*settings)
     if error:
         return False, {}, f"Could not configure KDE virtual output: {error}"

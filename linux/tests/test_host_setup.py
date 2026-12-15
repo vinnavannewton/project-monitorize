@@ -66,6 +66,28 @@ class HostSetupTest(unittest.TestCase):
         self.assertFalse(result['success'])
         run.assert_not_called()
 
+    def test_flatpak_setup_authorizes_input_and_kms_together(self):
+        def flatpak_command(arguments):
+            return ['flatpak-spawn', '--host', 'pkexec', *arguments], None
+
+        with patch.object(system_setup, '_is_flatpak', return_value=True), \
+             patch.object(system_setup, 'flatpak_setup_command', side_effect=flatpak_command), \
+             patch.object(host_setup, '_run_flatpak_setup', return_value={'success': True}) as run, \
+             patch.object(host_setup, '_run_installed') as installed, \
+             patch('monitorize.config.settings.save_general_settings'):
+            result = host_setup.apply_setup(input_access=True, kms_binary=True)
+        self.assertTrue(result['success'])
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0][3:6], ['--input', '--kms-bridge', '--request-id'])
+        installed.assert_not_called()
+
+    def test_flatpak_network_recovery_uses_only_its_fixed_action(self):
+        with patch.object(system_setup, '_is_flatpak', return_value=True), \
+             patch.object(system_setup, 'flatpak_setup_command', return_value=(['flatpak-helper'], None)) as command:
+            self.assertEqual(system_setup.setup_helper_command(['--recover-networkmanager']), (['flatpak-helper'], None))
+            self.assertIsNone(system_setup.setup_helper_command(['--recover-networkmanager', '--input'])[0])
+        command.assert_called_once_with(['--recover-networkmanager'])
+
     def test_boot_controller_repairs_profile_before_enabling_controller(self):
         from monitorize.desktop import remote_login_controller
         from monitorize.platform import sunshine_service

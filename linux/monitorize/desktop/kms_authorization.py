@@ -1,11 +1,17 @@
 """User-requested capture and VKMS authorization; background listeners never prompt."""
+import os
 from pathlib import Path
 
 from PyQt6.QtCore import QObject, QProcess, QTimer, pyqtSignal
 
-from monitorize.platform.polkit_agent import agent_missing, start_agent
+from monitorize.platform.polkit_agent import can_retry_agent, start_agent
 from monitorize.platform.sunshine_service import get_sunshine_kms_setup_status
-from monitorize.platform.system_setup import kms_setup_command, vkms_authorization_command, parse_system_setup_result
+from monitorize.platform.system_setup import (
+    flatpak_kms_bridge_setup_command,
+    kms_setup_command,
+    vkms_authorization_command,
+    parse_system_setup_result,
+)
 from monitorize.platform.monitorize_vkms_dbus import MonitorizeVkmsClient
 
 
@@ -66,8 +72,22 @@ class KmsAuthorization(QObject):
                 completed(False, str(exc), 1)
                 return False
         identities = {}
+        in_flatpak = os.path.isfile("/.flatpak-info")
         for instance, binary in requirements:
             status = get_sunshine_kms_setup_status(instance, binary)
+            if in_flatpak and binary is None:
+                if status["code"] == "ready":
+                    continue
+                if status["code"] not in ("missing_bridge", "missing_capability", "outdated_bridge", "unsafe_bridge"):
+                    completed(False, status["message"], instance)
+                    return False
+                if "flatpak_kms_bridge" not in targets:
+                    command, error = flatpak_kms_bridge_setup_command()
+                    if error:
+                        completed(False, error["message"], instance)
+                        return False
+                    targets["flatpak_kms_bridge"] = (instance, command)
+                continue
             try:
                 path = Path(status["binary"]).resolve(strict=True)
                 info = path.stat()
@@ -90,6 +110,13 @@ class KmsAuthorization(QObject):
         if not targets:
             return True
         if not interactive:
+            if in_flatpak:
+                completed(
+                    False,
+                    "Capture authorization is required. Authorize the host KMS capture bridge or VKMS from the Monitorize window and retry.",
+                    1,
+                )
+                return False
             flags = []
             if "vkms" in targets:
                 flags.append("--vkms")
@@ -99,7 +126,8 @@ class KmsAuthorization(QObject):
             completed(False, f"Capture authorization is required. Run {setup} from this terminal and retry.", 1)
             return False
         self.request = {"targets": list(targets.items()), "requirements": requirements,
-                        "completed": completed, "identities": identities, "vkms": vkms}
+                        "completed": completed, "identities": identities, "vkms": vkms,
+                        "flatpak": in_flatpak}
         self.changed.emit()
         self._next()
         return False
@@ -129,6 +157,8 @@ class KmsAuthorization(QObject):
                 if status["code"] != "ready":
                     self._complete(False, status["message"], instance)
                     return
+                if request.get("flatpak") and binary is None:
+                    continue
                 path = Path(status["binary"]).resolve()
                 try:
                     info = path.stat()
@@ -143,7 +173,7 @@ class KmsAuthorization(QObject):
         path, (instance, command) = request["targets"].pop(0)
         request["active_target"] = (path, (instance, command))
         request["instance"] = instance
-        if path != "vkms":
+        if path not in ("vkms", "flatpak_kms_bridge"):
             request["identities"][path] = (int(command[-3]), int(command[-1]))
         process = QProcess(self)
         self.process = process
@@ -160,11 +190,18 @@ class KmsAuthorization(QObject):
         self.process = None
         stdout=bytes(process.readAllStandardOutput()).decode(errors="replace")
         stderr=bytes(process.readAllStandardError()).decode(errors="replace")
-        result = parse_system_setup_result(code, stdout, stderr)
+        expected_request_id = None
+        if self.request and self.request.get("active_target"):
+            active_cmd = self.request["active_target"][1][1]
+            if "--request-id" in active_cmd:
+                idx = active_cmd.index("--request-id")
+                if idx + 1 < len(active_cmd):
+                    expected_request_id = active_cmd[idx + 1]
+        result = parse_system_setup_result(code, stdout, stderr, expected_request_id)
         process.deleteLater()
         if not self.request:
             self.changed.emit();return
-        if code not in (0,126) and agent_missing(stderr+stdout) and not self.request.get('agent_retried'):
+        if can_retry_agent(code, stdout, stderr) and not self.request.get('agent_retried'):
             self.request['agent_retried']=True
             if start_agent():
                 self.request['targets'].insert(0,self.request['active_target'])

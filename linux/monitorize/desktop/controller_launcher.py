@@ -59,7 +59,7 @@ def wait_for_graphical_session(environment=None, *, timeout=60,
 
 
 def require_local_graphical_session(*, host=()):
-    """Verify the selected logind display before honoring user-manager display sockets."""
+    """Return the verified local logind display session for this user."""
     def query(*arguments):
         result = subprocess.run([*host, 'loginctl', *arguments],
                                 capture_output=True, text=True, timeout=3, check=True)
@@ -77,7 +77,7 @@ def require_local_graphical_session(*, host=()):
                 and values.get('Remote') == 'no' and values.get('Seat')
                 and values.get('Type') in ('wayland', 'x11')
                 and values.get('Class') in ('user', 'user-early', 'user-incomplete')):
-            return
+            return session
     except (OSError, subprocess.SubprocessError, ValueError):
         pass
     raise RuntimeError('No active local graphical session belongs to this user. Use boot remote login before desktop login.')

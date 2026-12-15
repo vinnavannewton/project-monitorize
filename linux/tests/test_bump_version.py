@@ -14,11 +14,13 @@ FILES = [
     "pyproject.toml",
     "packaging/arch/PKGBUILD",
     "nix/package.nix",
+    "packaging/flatpak/com.vinnavan.monitorize.yml",
     "packaging/rpm/monitorize.spec",
     "packaging/tumbleweed/monitorize.spec",
     "packaging/tumbleweed/monitorize.changes",
     *(f"packaging/deb/{target}/debian/changelog" for target in
       ("debian-trixie", "ubuntu-24.04", "ubuntu-26.04")),
+    "packaging/flatpak/com.vinnavan.monitorize.metainfo.xml",
 ]
 MAINTAINER = "Monitorize contributors <noreply@example.com>"
 
@@ -39,6 +41,14 @@ class BumpVersionTest(unittest.TestCase):
                 content = ('sunshineVersion = "0-unstable-2026-10-03";\n'
                            'version = sunshineVersion;\n'
                            'version = "0.33";\n')
+            elif relative == "packaging/flatpak/com.vinnavan.monitorize.yml":
+                content = ('app-id: com.vinnavan.monitorize\n'
+                           '      env:\n'
+                           '        BUILD_VERSION: "0.33"\n')
+            elif relative.endswith(".metainfo.xml"):
+                content = ('<component>\n  <releases>\n'
+                           '    <release version="0.33" date="2026-09-29"/>\n'
+                           '  </releases>\n</component>\n')
             elif relative.endswith("monitorize.spec"):
                 distro = "rpm" if "/rpm/" in relative else "tumbleweed"
                 release = "1%{?dist}" if distro == "rpm" else "0"
@@ -111,7 +121,7 @@ class BumpVersionTest(unittest.TestCase):
             for dependency in ("%global cuda_version", "%global sunshine_commit", "%global sunshine_ffmpeg_tag"):
                 old_line = next(line for line in before[relative].splitlines() if line.startswith(dependency))
                 self.assertIn(old_line, spec)
-        for relative in FILES[5:]:
+        for relative in FILES[6:-1]:
             self.assertTrue(self.read(relative).endswith(before[relative]))
             self.assertIn("Release Monitorize 0.33.1.", self.read(relative))
         for target, codename in (("debian-trixie", "trixie"), ("ubuntu-24.04", "noble"), ("ubuntu-26.04", "resolute")):
@@ -128,9 +138,12 @@ class BumpVersionTest(unittest.TestCase):
         self.assertIn('version = "0.34"', self.read("pyproject.toml"))
         self.assertIn("pkgver=0.34\n", self.read("packaging/arch/PKGBUILD"))
         self.assertIn('version = "0.34";', self.read("nix/package.nix"))
-        for relative in FILES[5:]:
+        self.assertIn('BUILD_VERSION: "0.34"', self.read("packaging/flatpak/com.vinnavan.monitorize.yml"))
+        for relative in FILES[6:-1]:
             self.assertTrue(self.read(relative).endswith(before[relative]))
             self.assertIn("Release Monitorize 0.33.1.", self.read(relative))
+        self.assertRegex(self.read(FILES[-1]), r'(?m)^    <release version="0\.34" date="[0-9-]+"/>$')
+        self.assertIn('<release version="0.33" date="2026-09-29"/>', self.read(FILES[-1]))
 
         result = self.bump("1.0.1")
         self.assertEqual(result.returncode, 0, result.stderr)

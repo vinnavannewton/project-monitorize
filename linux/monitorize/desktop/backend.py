@@ -438,7 +438,16 @@ class MonitorizeBackend(QObject):
             self._remote_login.timer.stop();self._remote_login.enabled=False
         from monitorize.desktop.configuration_state import ConfigurationState
         from monitorize.desktop.restart_transaction import RestartTransaction
-        effective_general = dict(general, streaming_backend="sunshine" if self._remote_login.enabled else self._streaming_backend)
+        from monitorize.platform.session_layout import layout_modes
+        allowed_behaviors = layout_modes(self._detected_de)
+        effective_behavior = general.get("display_behavior", "extend")
+        if effective_behavior not in allowed_behaviors:
+            effective_behavior = allowed_behaviors[0]
+        effective_general = dict(
+            general,
+            display_behavior=effective_behavior,
+            streaming_backend="sunshine" if self._remote_login.enabled else self._streaming_backend,
+        )
         self._streaming_backend = effective_general["streaming_backend"]
         self.streaming.streaming_backend = self._streaming_backend
         primary=load_display_settings()
@@ -1215,7 +1224,11 @@ class MonitorizeBackend(QObject):
 
     @pyqtProperty(bool, notify=systemSetupPendingChanged)
     def systemSetupPending(self):
-        return not self._system_setup_decided and not __file__.startswith("/nix/store/") and not os.path.isfile("/.flatpak-info")
+        if self._system_setup_decided or __file__.startswith("/nix/store/"):
+            return False
+        if os.path.isfile("/.flatpak-info"):
+            return bool(self._system_setup_available)
+        return True
 
     @pyqtProperty(bool, notify=detectedDeChanged)
     def canConfigureDisplay(self):
@@ -1518,13 +1531,19 @@ class MonitorizeBackend(QObject):
         self.firewallScopeReady.emit(result)
 
     @pyqtSlot(bool, bool, 'QVariantList')
-    def startScopedSystemSetup(self, enable_input, enable_firewall, zones):
+    @pyqtSlot(bool, bool, 'QVariantList', bool)
+    def startScopedSystemSetup(self, enable_input, enable_firewall, zones, enable_kms_bridge=False):
         scope = self._firewall_scope_status
         if enable_firewall and (self._firewall_scope_busy or not scope.get('available')):
             self.systemSetupFinished.emit({'success': False, 'message': 'Wait for the current firewall network check, then retry.'})
             return
-        self.startSystemSetup(enable_input, enable_firewall, _firewall_zones=zones,
-                              _firewall_context=scope.get('fingerprint') if enable_firewall else None)
+        kwargs = {
+            '_firewall_zones': zones,
+            '_firewall_context': scope.get('fingerprint') if enable_firewall else None,
+        }
+        if enable_kms_bridge:
+            kwargs['_enable_kms_bridge'] = True
+        self.startSystemSetup(enable_input, enable_firewall, **kwargs)
 
     @pyqtSlot(bool, bool, result="QVariantMap")
     def applySystemSetup(self, enable_input: bool, enable_firewall: bool):
@@ -1545,17 +1564,20 @@ class MonitorizeBackend(QObject):
     @pyqtSlot(bool, bool)
     @pyqtSlot(bool, bool, bool)
     def startSystemSetup(self, enable_input: bool, enable_firewall: bool, enable_vkms=False, *,
-                         _firewall_zones=None, _firewall_context=None):
+                         _firewall_zones=None, _firewall_context=None, _enable_kms_bridge=False):
         if self.systemSetupRunning or self.applyingConfiguration:
             self.systemSetupFinished.emit({'success':False,'message':'Wait for the current setup operation to finish.'})
             return
         if _firewall_zones is not None:
             command, error = system_setup_command(enable_input, enable_firewall,
                 firewall_zones=_firewall_zones if enable_firewall else None,
-                firewall_context=_firewall_context)
+                firewall_context=_firewall_context,
+                enable_kms_bridge=_enable_kms_bridge)
         else:
-            command, error = (system_setup_command(enable_input, enable_firewall, True) if enable_vkms
-                              else system_setup_command(enable_input, enable_firewall))
+            command, error = (system_setup_command(enable_input, enable_firewall, True,
+                                                   enable_kms_bridge=_enable_kms_bridge) if enable_vkms
+                              else system_setup_command(enable_input, enable_firewall,
+                                                        enable_kms_bridge=_enable_kms_bridge))
         if error:
             self.systemSetupFinished.emit(error)
             return
@@ -1656,10 +1678,13 @@ class MonitorizeBackend(QObject):
             clear_setup_request(self._system_setup_request_id)
         self._system_setup_request_id = None
         self.systemSetupRunningChanged.emit(False)
+        was_pending = self.systemSetupPending
         updated = bool(get_system_setup_status()["available"])
         if updated != self._system_setup_available:
             self._system_setup_available = updated
             self.systemSetupAvailableChanged.emit(updated)
+        if was_pending != self.systemSetupPending:
+            self.systemSetupPendingChanged.emit(self.systemSetupPending)
         from monitorize.platform.system_setup import save_setup_progress
         if result.get('actions') and not save_setup_progress(result['actions']):
             result = {**result, 'success': False, 'message': result.get('message', '') + ' Could not save setup progress. Check configuration directory permissions.'}
@@ -1747,8 +1772,21 @@ class MonitorizeBackend(QObject):
     def loadDisplayBehavior(self):
         from monitorize.platform.session_layout import layout_modes
         modes = layout_modes(self.streaming.de)
-        return {"value": self.configuration_state.draft['display_behavior'],
-                "supported": len(modes) > 1, "modes": list(modes)}
+        reason = ""
+        if len(modes) <= 1:
+            if os.path.isfile("/.flatpak-info"):
+                reason = (
+                    "Only Extend is available because host display layout recovery tools "
+                    "are unavailable for this desktop."
+                )
+            else:
+                reason = "Only Extend is available for the current display server."
+        return {
+            "value": self.configuration_state.draft['display_behavior'],
+            "supported": len(modes) > 1,
+            "modes": list(modes),
+            "reason": reason,
+        }
 
     @pyqtSlot(str, result=bool)
     def saveDisplayBehavior(self, value):
@@ -2299,9 +2337,9 @@ class MonitorizeBackend(QObject):
                 result["restarting"] = True
         return result
 
-    @pyqtSlot()
+    @pyqtSlot(result=bool)
     def applyConfiguration(self):
-        if self.applyingConfiguration or self._closing:return
+        if self.applyingConfiguration or self._closing:return False
         saved=False
         try:
             candidate = self.configuration_state.candidate(desktop=self._detected_de,remote_login=self.remoteLoginEnabled)
@@ -2314,7 +2352,7 @@ class MonitorizeBackend(QObject):
             self.configurationChanged.emit()
             if self._remote_unavailable():
                 self._request_desktop_fallback('apply')
-                return
+                return True
             if self.remoteLoginEnabled:self._validate_remote_candidate(candidate)
             if candidate["streaming_backend"] == "sunshine" and not self.remoteLoginEnabled:
                 if not self.sunshineAvailable:raise ValueError("Install Monitorize Sunshine before enabling streaming.")
@@ -2325,12 +2363,14 @@ class MonitorizeBackend(QObject):
             if getattr(self, "_apply_kms_verified", None) != candidate:
                 self._clear_display_errors()
                 if not self._authorize_kms(candidate, "apply"):
-                    return
+                    return True
             self._restart_display_only = self.session.active and self._streaming_backend == "none"
             self._restart.begin(candidate, self._verified_configuration)
+            return True
         except Exception as exc:
             message=('Settings saved. Restart failed: ' if saved else 'Settings could not be saved: ')+str(exc)
             self.configurationApplyFinished.emit(False, message)
+            return saved
 
     @pyqtSlot()
     def restartSession(self):

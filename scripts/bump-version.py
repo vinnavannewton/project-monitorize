@@ -82,6 +82,22 @@ def prepare(new: str, now: datetime) -> tuple[str, dict[str, str]]:
     check_version(match.group(2), old, nix_path, "version")
     changes[nix_path] = replace_field(nix, match, new)
 
+    flatpak_path = "packaging/flatpak/com.vinnavan.monitorize.yml"
+    flatpak = read(flatpak_path)
+    match = field(flatpak, flatpak_path, r'^([ \t]*BUILD_VERSION:[ \t]+"?)([^"\s#]+)("?[ \t]*)$', "Flatpak BUILD_VERSION")
+    check_version(match.group(2), old, flatpak_path, "BUILD_VERSION")
+    changes[flatpak_path] = replace_field(flatpak, match, new)
+
+    relative = "packaging/flatpak/com.vinnavan.monitorize.metainfo.xml"
+    metainfo = read(relative)
+    releases = re.search(r"(?m)^( +)<releases>\n\1  <release version=\"([^\"]+)\"", metainfo)
+    if releases is None:
+        raise BumpError(f"missing current AppStream release entry in {relative}")
+    check_version(releases.group(2), old, relative, "AppStream release version")
+    marker = f"{releases.group(1)}<releases>\n"
+    entry = f'{releases.group(1)}  <release version="{new}" date="{now.date().isoformat()}"/>\n'
+    changes[relative] = metainfo.replace(marker, marker + entry, 1)
+
     for distro, initial_release in (("rpm", "1%{?dist}"), ("tumbleweed", "0")):
         relative = f"packaging/{distro}/monitorize.spec"
         spec = read(relative)

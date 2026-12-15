@@ -5,6 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 import stat
 import subprocess
+import shutil
 import threading
 import time
 
@@ -123,7 +124,29 @@ def can_retry_agent(returncode, stdout, stderr):
 
 def start_agent():
     with _START_LOCK:
+        if os.path.isfile('/.flatpak-info'):
+            return _start_flatpak_host_agent()
         return _start_agent()
+
+
+def _start_flatpak_host_agent():
+    from monitorize.platform.system_setup import _flatpak_app_path
+
+    deployment = _flatpak_app_path()
+    spawn = shutil.which('flatpak-spawn')
+    if not deployment or not spawn:
+        return False
+    try:
+        module = Path(__file__).resolve().relative_to('/app')
+        result = subprocess.run(
+            [spawn, '--host', '--directory=/', '/usr/bin/python3', '-I', '-c',
+             'import runpy, sys; sys.exit(not runpy.run_path(sys.argv[1])["_start_agent"]())',
+             str(Path(deployment) / module)],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=False,
+        )
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
 
 
 def _start_agent():

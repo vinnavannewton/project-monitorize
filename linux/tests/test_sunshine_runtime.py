@@ -208,9 +208,12 @@ class SunshineRuntimeTest(unittest.TestCase):
     def test_encoder_probe_errors_do_not_fail_health(self):
         process = MagicMock()
         process.poll.return_value = None
-        with (patch.object(service, "get_sunshine_process", return_value=process),
-              patch.object(service, "get_sunshine_last_error", return_value="Error: Encoder nvenc failed")):
-            self.assertEqual(service.check_sunshine_health(1), (True, None, ""))
+        with tempfile.TemporaryDirectory() as tmp:
+            with (patch.object(service, "get_sunshine_process", return_value=process),
+                  patch.object(service, "get_sunshine_config_dir", return_value=tmp),
+                  patch.object(service, "get_sunshine_last_error", return_value="Error: Encoder nvenc failed"),
+                  patch.object(service, "sunshine_port_conflict", return_value="")):
+                self.assertEqual(service.check_sunshine_health(1), (True, None, ""))
 
     def tearDown(self):
         service._SUNSHINE_PREVIOUS_LOG_HEADERS.clear()
@@ -447,7 +450,7 @@ class SunshineRuntimeTest(unittest.TestCase):
             ok, _ = service.start_sunshine(pipewire_node=84)
 
         self.assertTrue(ok)
-        stop.assert_called_once_with(1, clear_pipewire_node=False)
+        stop.assert_called_once_with(1, clear_pipewire_node=False, clear_output_name=False)
         self.assertEqual(popen.call_args.kwargs["env"]["SUNSHINE_PIPEWIRE_NODE"], "84")
 
     def test_start_restarts_managed_process_to_clear_pipewire_node(self):
@@ -471,7 +474,7 @@ class SunshineRuntimeTest(unittest.TestCase):
             ok, _ = service.start_sunshine()
 
         self.assertTrue(ok)
-        stop.assert_called_once_with(1, clear_pipewire_node=False)
+        stop.assert_called_once_with(1, clear_pipewire_node=False, clear_output_name=False)
         self.assertNotIn("SUNSHINE_PIPEWIRE_NODE", popen.call_args.kwargs["env"])
 
     def test_start_does_not_restart_untracked_sunshine(self):

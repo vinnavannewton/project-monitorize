@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+import configparser
 import grp
 import json
 import os
@@ -20,6 +21,131 @@ from monitorize.platform import input_access
 
 HELPER = Path("/usr/libexec/monitorize/monitorize-system-setup")
 VKMS_AUTHORIZATION_HELPER = Path('/usr/libexec/monitorize-vkms/monitorize-vkms-authorization')
+FLATPAK_INFO = Path('/.flatpak-info')
+FLATPAK_HOST_SETUP_REL = Path('share/monitorize/flatpak-host-setup')
+FLATPAK_HOST_SETUP_SCRIPT = 'monitorize-flatpak-host-setup'
+_FLATPAK_SETUP_FLAGS = frozenset((
+    '--input',
+    '--firewall',
+    '--firewall-zone',
+    '--firewall-context',
+    '--kms-bridge',
+    '--remove-kms-bridge',
+    '--request-id',
+))
+
+
+def _is_flatpak() -> bool:
+    return FLATPAK_INFO.is_file()
+
+
+def _flatpak_app_path() -> str | None:
+    if not FLATPAK_INFO.is_file():
+        return None
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read(FLATPAK_INFO, encoding='utf-8')
+    except (OSError, configparser.Error):
+        return None
+    app_path = parser.get('Instance', 'app-path', fallback='').strip()
+    return app_path if app_path.startswith('/') else None
+
+
+def flatpak_host_setup_paths() -> tuple[str, str] | None:
+    """Resolve host-visible (script_path, assets_dir) from /.flatpak-info."""
+    app_path = _flatpak_app_path()
+    if not app_path:
+        return None
+    sandbox_assets = Path('/app') / FLATPAK_HOST_SETUP_REL
+    if not (sandbox_assets / FLATPAK_HOST_SETUP_SCRIPT).is_file():
+        return None
+    host_base = Path(app_path)
+    host_assets = host_base / FLATPAK_HOST_SETUP_REL
+    host_script = host_assets / FLATPAK_HOST_SETUP_SCRIPT
+    return str(host_script), str(host_assets)
+
+
+def _flatpak_host_command_available(command: str) -> bool:
+    spawn = shutil.which('flatpak-spawn')
+    if not spawn:
+        return False
+    try:
+        result = subprocess.run(
+            [spawn, '--host', '--directory=/', 'sh', '-c', 'command -v "$1"', 'sh', command],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and bool(result.stdout.strip())
+
+
+def flatpak_setup_command(arguments):
+    """Build the flatpak-spawn --host pkexec command for Flatpak host setup."""
+    paths = flatpak_host_setup_paths()
+    if not paths:
+        return None, {
+            'success': False,
+            'code': 'prerequisite_missing',
+            'message': 'Flatpak host setup assets are unavailable in this installation.',
+        }
+    host_script, host_assets = paths
+    terminal_cmd = ' '.join(
+        shlex.quote(part)
+        for part in ('pkexec', '/usr/bin/python3', '-I', host_script, '--assets-dir', host_assets, *arguments)
+    )
+    spawn = shutil.which('flatpak-spawn')
+    if not spawn:
+        return None, {
+            'success': False,
+            'code': 'prerequisite_missing',
+            'message': f'flatpak-spawn is unavailable inside this sandbox. Run on the host:\n{terminal_cmd}',
+            'terminal_command': terminal_cmd,
+        }
+    if not _flatpak_host_command_available('pkexec'):
+        return None, {
+            'success': False,
+            'code': 'prerequisite_missing',
+            'message': f'Polkit (pkexec) is not installed on the host. Install polkit or run as root on the host:\n{terminal_cmd}',
+            'terminal_command': terminal_cmd,
+        }
+    return [
+        spawn,
+        '--host',
+        '--directory=/',
+        'pkexec',
+        '--disable-internal-agent',
+        '/usr/bin/python3',
+        '-I',
+        host_script,
+        '--assets-dir',
+        host_assets,
+        *arguments,
+    ], None
+
+
+def flatpak_kms_bridge_setup_command(request_id=None):
+    return flatpak_setup_command(['--kms-bridge', '--request-id', request_id or uuid.uuid4().hex])
+
+
+def _is_flatpak_supported_arguments(arguments) -> bool:
+    if list(arguments) == ['--recover-networkmanager']:
+        return True
+    idx = 0
+    while idx < len(arguments):
+        token = arguments[idx]
+        if token not in _FLATPAK_SETUP_FLAGS:
+            return False
+        if token in ('--firewall-zone', '--firewall-context', '--request-id'):
+            if idx + 1 >= len(arguments) or arguments[idx + 1].startswith('--'):
+                return False
+            idx += 2
+        else:
+            idx += 1
+    return bool(arguments)
 
 
 def source_bootstrap_command(arguments):
@@ -33,6 +159,11 @@ def source_bootstrap_command(arguments):
 
 
 def setup_helper_command(arguments):
+    if _is_flatpak():
+        if _is_flatpak_supported_arguments(arguments):
+            return flatpak_setup_command(arguments)
+        return None, {'success': False, 'code': 'prerequisite_missing',
+                      'message': 'Run this action with native Monitorize installed on the host.'}
     try:
         info=HELPER.stat()
         valid=info.st_uid==0 and not info.st_mode & 0o022 and not HELPER.is_symlink() and os.access(HELPER,os.X_OK) and "SYSTEM_RECOVERY_PROTOCOL = 1" in HELPER.read_text()
@@ -81,29 +212,83 @@ def kms_setup_command(binary):
 
 
 def vkms_authorization_command(enabled):
+    action = 'enable' if enabled else 'disable'
+    if _is_flatpak():
+        spawn = shutil.which('flatpak-spawn')
+        if not spawn:
+            return None, {'success': False, 'message': 'flatpak-spawn is required to authorize host monitorize-vkms.'}
+        probe = subprocess.run(
+            [spawn, '--host', '--directory=/', 'test', '-f', str(VKMS_AUTHORIZATION_HELPER)],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=False,
+        )
+        if probe.returncode != 0:
+            return None, {'success': False, 'message': 'Install or upgrade monitorize-vkms on the host first.'}
+        if not _flatpak_host_command_available('pkexec'):
+            return None, {'success': False, 'message': 'Polkit (pkexec) is not installed on the host.'}
+        return [spawn, '--host', '--directory=/', 'pkexec', '--disable-internal-agent',
+                str(VKMS_AUTHORIZATION_HELPER), action], None
     if not VKMS_AUTHORIZATION_HELPER.is_file():
         return None, {'success': False, 'message': 'Install or upgrade monitorize-vkms on the host first.'}
     pkexec = shutil.which('pkexec')
     if not pkexec:
         return None, {'success': False, 'message': 'Polkit (pkexec) is not installed.'}
-    return [pkexec, str(VKMS_AUTHORIZATION_HELPER), 'enable' if enabled else 'disable'], None
+    return [pkexec, str(VKMS_AUTHORIZATION_HELPER), action], None
+
+
+def _flatpak_host_input_group() -> tuple[int | None, bool, bool]:
+    """Query host monitorize-input group and user enrollment via flatpak-spawn."""
+    spawn = shutil.which('flatpak-spawn')
+    if not spawn:
+        return None, False, False
+    try:
+        grp_res = subprocess.run(
+            [spawn, '--host', '--directory=/', 'getent', 'group', 'monitorize-input'],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5, check=False,
+        )
+        if grp_res.returncode != 0 or not grp_res.stdout.strip():
+            return None, False, False
+        parts = grp_res.stdout.strip().splitlines()[0].split(':')
+        if len(parts) < 4 or not parts[2].isdigit():
+            return None, False, False
+        group_gid = int(parts[2])
+        members = {m.strip() for m in parts[3].split(',') if m.strip()}
+
+        user_res = subprocess.run(
+            [spawn, '--host', '--directory=/', 'id', '-un'],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5, check=False,
+        )
+        username = user_res.stdout.strip() if user_res.returncode == 0 else ''
+        groups_res = subprocess.run(
+            [spawn, '--host', '--directory=/', 'id', '-G'],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5, check=False,
+        )
+        session_gids = {int(tok) for tok in groups_res.stdout.split() if tok.isdigit()} if groups_res.returncode == 0 else set()
+        current_member = group_gid in session_gids
+        configured = current_member or (bool(username) and username in members)
+        return group_gid, current_member, configured
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None, False, False
 
 
 def _input_status() -> dict[str, object]:
     configured = False
     device_healthy = False
-    group = None
+    group_gid = None
     current_member = False
-    try:
-        group = grp.getgrnam('monitorize-input')
-        user = pwd.getpwuid(os.getuid())
-        current_member = group.gr_gid in {os.getgid(), *os.getgroups()}
-        configured = current_member or getattr(user, 'pw_gid', None) == group.gr_gid or user.pw_name in group.gr_mem
-    except (KeyError, OSError):
-        pass
+    if _is_flatpak():
+        group_gid, current_member, configured = _flatpak_host_input_group()
+    else:
+        try:
+            group = grp.getgrnam('monitorize-input')
+            group_gid = group.gr_gid
+            user = pwd.getpwuid(os.getuid())
+            current_member = group_gid in {os.getgid(), *os.getgroups()}
+            configured = current_member or getattr(user, 'pw_gid', None) == group_gid or user.pw_name in group.gr_mem
+        except (KeyError, OSError):
+            pass
     try:
         node = os.stat('/dev/uinput')
-        device_healthy = bool(group and input_access.device_group_ready(node, group.gr_gid))
+        device_healthy = bool(group_gid is not None and input_access.device_group_ready(node, group_gid))
         ready = stat.S_ISCHR(node.st_mode) and os.access('/dev/uinput', os.R_OK | os.W_OK)
         if ready:
             descriptor = os.open('/dev/uinput', os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -152,16 +337,23 @@ def get_system_setup_status() -> dict[str, object]:
     pending = settings.value('system_setup/pending_request', {}, type=dict)
     if pending and pending.get('request_id') != observation.get('request_id'):
         try:
-            live = process_alive(pending['process'], owners=(0, os.getuid())) if pending.get('process') else False
+            live = process_alive(pending['process'], owners=(0, os.getuid()), host=False) if pending.get('process') else False
         except (KeyError, TypeError, ValueError, OSError):
             live = None
         observation.update(busy=live is not False, interrupted=live is False,
                            pending_request_id=pending.get('request_id'), outcome_unknown=True)
     elif pending and not observation['busy'] and not observation['interrupted']:
         clear_setup_request(pending['request_id'])
+    extra = {'is_flatpak': _is_flatpak()}
+    if extra['is_flatpak']:
+        from monitorize.platform.sunshine_service import get_flatpak_kms_bridge_status
+        bridge = get_flatpak_kms_bridge_status()
+        extra['kms_bridge_ready'] = bool(bridge.get('ready'))
+        extra['kms_bridge_code'] = str(bridge.get('code', ''))
+        extra['kms_bridge_message'] = str(bridge.get('message', ''))
     return {**observation, 'available': command is not None,
             'message': (error.get('message', '') if error else '') or receipt_error,
-            'completed_actions': completed, **_input_status()}
+            'completed_actions': completed, **_input_status(), **extra}
 
 
 def track_setup_request(request_id, pid=None):
@@ -196,7 +388,7 @@ def save_setup_progress(actions):
     from monitorize.config.settings import CONFIG_FILE
     settings = QSettings(CONFIG_FILE, QSettings.Format.IniFormat)
     completed = settings.value('system_setup/completed_actions', {}, type=dict)
-    for name in ('input', 'firewall'):
+    for name in ('input', 'firewall', 'kms_bridge'):
         if name in actions:
             if actions[name].get('success') is True:
                 completed[name] = actions[name].get('message', 'Completed')
@@ -225,14 +417,15 @@ def apply_system_setup(enable_input: bool, enable_firewall: bool) -> dict[str, o
 
 
 def system_setup_command(enable_input: bool, enable_firewall: bool, enable_vkms=False, *, request_id=None,
-                         firewall_zones=None, firewall_context=None):
+                         firewall_zones=None, firewall_context=None, enable_kms_bridge=False):
     """Build the fixed privileged command without starting it."""
-    if not enable_input and not enable_firewall and not enable_vkms:
+    if not enable_input and not enable_firewall and not enable_vkms and not enable_kms_bridge:
         return None, {"success": False, "message": "Select at least one system setup action."}
     options=[]
     if enable_input:options.append('--input')
     if enable_firewall:options.append('--firewall')
     if enable_vkms:options.append('--unattended-vkms')
+    if enable_kms_bridge:options.append('--kms-bridge')
     if firewall_zones is not None:
         from monitorize.platform.firewall_scope import ZONE
         if (not enable_firewall or not isinstance(firewall_zones, (list, tuple))
@@ -289,6 +482,31 @@ def parse_system_setup_result(returncode, stdout, stderr, expected_request_id=No
 
 def remote_login_setup_status():
     """Read enrollment metadata only; does not contact or activate a service."""
+    if _is_flatpak():
+        message = (
+            'Start at boot (Remote Login) uses the host display manager, the native Monitorize '
+            'service and Sunshine executable, and a separate monitorize-vkms installation. '
+            'For a Flatpak installation, configure Remote Login using native Monitorize on the host.'
+        )
+        return {
+            'available': False,
+            'live_available': False,
+            'live_message': message,
+            'enabled': False,
+            'create_login_virtual_display': False,
+            'login_display_policy_available': False,
+            'display_idle_timeout_seconds': 20,
+            'reason': 'flatpak_unsupported',
+            'protocols': {},
+            'supported': False,
+            'manager': '',
+            'compositor': '',
+            'validated': False,
+            'message': message,
+            'existing_login_display_only': False,
+            'recovery_available': False,
+            'maintenance_pending': False,
+        }
     from monitorize.remote_login.settings import SETTINGS,read_settings
     entry=Path('/usr/libexec/monitorize/remote-login/entry.py')
     from monitorize.remote_login.display_managers import manager_capabilities
@@ -555,8 +773,11 @@ def recover_networkmanager():
     command,error=setup_helper_command(['--recover-networkmanager'])
     if error:return error
     try:
-        result=run_authorized(command,capture_output=True,text=True,check=False)
+        result=run_authorized(command,capture_output=True,text=True,timeout=120,check=False)
         return parse_system_setup_result(result.returncode,result.stdout,result.stderr)
+    except subprocess.TimeoutExpired:
+        return {'success':False,'outcome_unknown':True,
+                'message':'NetworkManager recovery timed out. Refresh network status before retrying.'}
     except OSError:return {'success':False,'message':'NetworkManager recovery could not start.'}
 
 

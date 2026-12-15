@@ -44,6 +44,8 @@ ComboBox {
         y: (cb.height - height) / 2
         text: "⌄"
         color: theme.textPrimary
+        opacity: cb.enabled ? 1.0 : 0.45
+        visible: cb.enabled || cb.count > 1
         font.pixelSize: 20
         font.weight: Font.DemiBold
     }

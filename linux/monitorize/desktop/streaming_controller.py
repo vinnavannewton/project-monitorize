@@ -33,6 +33,7 @@ from monitorize.platform.gpu_discovery import normalize_pci_id, resolve_encoding
 from monitorize.platform.process_utils import stop_processes
 from monitorize.platform.sunshine_service import (
     check_sunshine_health,
+    find_flatpak_kms_bridge,
     get_sunshine_port,
     get_sunshine_startup_status,
     is_sunshine_settings_instance,
@@ -89,17 +90,33 @@ def _sunshine_capture_method(
     portal_source_type="",
     flatpak=None,
     vkms=False,
+    kms_bridge_ready=None,
 ):
     """Choose an explicit backend for the active desktop session."""
     if portal_source_type:
         return "portal"
 
     normalized = str(desktop or "").strip().lower()
+    session_type = os.environ.get("XDG_SESSION_TYPE", "").lower()
+    in_flatpak_runtime = os.path.isfile("/.flatpak-info")
+    is_flatpak = in_flatpak_runtime if flatpak is None else bool(flatpak)
+    needs_flatpak_bridge_check = (
+        is_flatpak
+        and in_flatpak_runtime
+        and vkms
+        and session_type != "x11"
+        and normalized in ("kde", "gnome", "hyprland", "sway", "niri")
+    )
+    if kms_bridge_ready is None:
+        bridge_ready = bool(find_flatpak_kms_bridge()) if needs_flatpak_bridge_check else False
+    else:
+        bridge_ready = bool(kms_bridge_ready)
+
     if (
         vkms
         and normalized in ("gnome", "hyprland", "sway")
-        and os.environ.get("XDG_SESSION_TYPE", "").lower() != "x11"
-        and not (os.path.isfile("/.flatpak-info") if flatpak is None else flatpak)
+        and session_type != "x11"
+        and (not is_flatpak or bridge_ready)
     ):
         return "kms"
 
@@ -113,9 +130,9 @@ def _sunshine_capture_method(
     if os.environ.get("XDG_SESSION_TYPE", "").lower() == "x11":
         return "x11"
 
-    if flatpak is None:
-        flatpak = os.path.isfile("/.flatpak-info")
-    if flatpak:
+    if is_flatpak:
+        if normalized in ("kde", "niri") and vkms and bridge_ready:
+            return "kms"
         return "portal"
 
     if normalized == "niri" and vkms:
@@ -397,7 +414,12 @@ class StreamingController(QObject):
         if self.virtual_display_creator == "vkms":
             requested = self.capture if slot == "primary" else self.third_capture
             capture = _sunshine_capture_method(self.de, vkms=True) if requested == "auto" else requested
-            if requested == "auto" and self.de == "gnome" and os.path.isfile("/.flatpak-info"):
+            if (
+                requested == "auto"
+                and self.de == "gnome"
+                and os.path.isfile("/.flatpak-info")
+                and capture not in ("kms", "x11")
+            ):
                 capture = "pipewire_node"
             env.insert("MONITORIZE_VKMS_CAPTURE", capture)
         if self.de == "gnome" and slot == "additional" and self.gnome_outputs.get("primary"):
@@ -618,9 +640,9 @@ class StreamingController(QObject):
             adapter_name = get_saved_sunshine_config(instance).get("adapter_name", "")
         sunshine_environment = None
         if selected_gpu and str(encoder).strip().lower() in ("nvidia", "nvenc"):
-            cuda_index = selected_gpu.get("cuda_index", "")
-            if cuda_index:
-                sunshine_environment = {"CUDA_VISIBLE_DEVICES": str(cuda_index)}
+            cuda_device = selected_gpu.get("cuda_uuid") or selected_gpu.get("cuda_index")
+            if cuda_device:
+                sunshine_environment = {"CUDA_VISIBLE_DEVICES": str(cuda_device)}
 
         if sunshine_environment is None:
             sunshine_environment = {}
@@ -1046,7 +1068,9 @@ class StreamingController(QObject):
                     message = f"Sunshine could not capture the selected KMS display: {strict_error}"
                 else:
                     toast_message = ""
-                    message = f"Sunshine rejected the selected encoder or codec: {strict_error}"
+                    from monitorize.platform.gpu_discovery import diagnose_nvidia_encoder_failure
+                    nvidia_mismatch = diagnose_nvidia_encoder_failure(self.encoder, strict_error)
+                    message = nvidia_mismatch or f"Sunshine rejected the selected encoder or codec: {strict_error}"
                 app_log.write("SUNSHINE", message, level=logging.ERROR)
                 self.logAppended.emit("SUNSHINE", f"ERROR: {message}")
                 self._set_error(message)
@@ -1111,7 +1135,13 @@ class StreamingController(QObject):
                         message = f"Second Sunshine instance could not capture the selected KMS display: {strict_error}"
                     else:
                         toast_message = ""
-                        message = f"Second Sunshine instance rejected the selected encoder or codec: {strict_error}"
+                        from monitorize.platform.gpu_discovery import diagnose_nvidia_encoder_failure
+                        nvidia_mismatch = diagnose_nvidia_encoder_failure(self.third_encoder, strict_error)
+                        message = (
+                            f"Second display: {nvidia_mismatch}"
+                            if nvidia_mismatch
+                            else f"Second Sunshine instance rejected the selected encoder or codec: {strict_error}"
+                        )
                     app_log.write("SUNSHINE", message, level=logging.ERROR)
                     self.logAppended.emit("SUNSHINE", f"ERROR: {message}")
                     self._set_error(message)

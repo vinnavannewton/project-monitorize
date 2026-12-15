@@ -24,13 +24,17 @@ SCENARIOS=r'''
             save=view.rootObject().findChild(QObject,'saveConfigurationChangesButton')
             QMetaObject.invokeMethod(save,'clicked');settle();settle()
             assert evaluate('selectedPage')[0]=='SettingsPage.qml'
-            assert not backend.configurationDirty and backend.configurationRestartRequired
+            assert not backend.configurationDirty
             assert settings.load_display_settings()['resolution']=='2560x1440'
-            assert backend.session.configuration()['res']=='1920x1080'
-            assert len(launches)==before and runtime.active
+            while backend.applyingConfiguration:
+                backend._restart.tick();settle()
+            assert not backend.configurationRestartRequired
+            assert backend.session.configuration()['res']=='2560x1440'
+            assert len(launches)>before and runtime.active
             evaluate('navigate("StreamingPage.qml")');settle();settle()
             assert not dialog.property('visible')
-            assert view.rootObject().findChild(QObject,'savedConfigurationRestartNotice').property('visible')
+            assert not view.rootObject().findChild(QObject,'savedConfigurationRestartNotice').property('visible')
+            before=len(launches)
             evaluate('navigate("DisplaySetupPage.qml")');settle();settle()
             page=view.rootObject().findChild(QObject,'displaySetupPage')
             def edit_resolution(res):
@@ -43,7 +47,7 @@ SCENARIOS=r'''
             assert evaluate('selectedPage')[0]=='StreamingPage.qml'
             assert not backend.configurationDirty
             assert backend.configuration_state.draft['primary']['resolution'].split()[0]=='2560x1440'
-            assert backend.session.configuration()['res']=='1920x1080'
+            assert backend.session.configuration()['res']=='2560x1440'
             assert settings.load_display_settings()['resolution']=='2560x1440'
             assert len(launches)==before
             evaluate('navigate("DisplaySetupPage.qml")');settle();settle()

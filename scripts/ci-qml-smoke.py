@@ -15,6 +15,7 @@ from PyQt6.QtQml import QQmlComponent, QQmlExpression
 from PyQt6.QtQuickWidgets import QQuickWidget
 from PyQt6.QtWidgets import QApplication
 
+import monitorize
 from monitorize.desktop.backend import MonitorizeBackend
 
 
@@ -32,7 +33,7 @@ def main():
         if message.startswith(("file:", "qrc:")) or "ReferenceError:" in message or "TypeError:" in message:
             errors.append(message)
 
-    qml = Path(__file__).resolve().parents[1] / "linux/monitorize/qml"
+    qml = Path(monitorize.__file__).resolve().parent / "qml"
     with tempfile.TemporaryDirectory(prefix="monitorize-qml-") as directory:
         os.environ["XDG_CONFIG_HOME"] = directory
         app = QApplication([])

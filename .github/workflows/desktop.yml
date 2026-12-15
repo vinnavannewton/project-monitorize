@@ -16,7 +16,7 @@ on:
       - ".github/workflows/desktop.yml"
       - ".github/workflows/desktop-release.yml"
   push:
-    branches: [main, update/binaries]
+    branches: [main, update/binaries, flatpak]
     paths:
       - "linux/**"
       - "nix/**"
@@ -70,12 +70,12 @@ jobs:
           fi
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=10 update
           sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=10 install -y \
-            python3-pyqt6 python3-pyqt6.qtquick python3-jinja2 python3-dbus python3-gi \
+            python3-pyqt6 python3-pyqt6.qtquick python3-jinja2 python3-dbus python3-gi libdrm-dev \
             qml6-module-qtquick qml6-module-qtquick-controls qml6-module-qtquick-layouts \
             qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript \
             qml6-module-qtqml qml6-module-qtqml-models libqt6svg6
-      - name: Run Python tests (Flatpak checks temporarily disabled)
-        run: timeout 180s /usr/bin/python3 scripts/ci-python-tests.py --skip-flatpak
+      - name: Run Python tests
+        run: timeout 180s /usr/bin/python3 scripts/ci-python-tests.py
       - name: Load all QML components and navigate application pages
         run: timeout 30s /usr/bin/python3 scripts/ci-qml-smoke.py
 

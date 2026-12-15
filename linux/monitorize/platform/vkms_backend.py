@@ -104,6 +104,17 @@ def run_vkms_headless(
     stop_requested = [False]
     no_allocation = [False]
 
+    def _ensure_kde_physical_enabled(wait_seconds=0.0):
+        if desktop.lower() != "kde" or os.environ.get("XDG_SESSION_TYPE", "").lower() == "x11":
+            return False
+        if not created_connector[0]:
+            return False
+        try:
+            from monitorize.platform.session_layout import KdeLayout, ensure_kde_extend_physical_enabled
+            return bool(ensure_kde_extend_physical_enabled(KdeLayout(), [created_connector[0]], wait_seconds=wait_seconds))
+        except Exception:
+            return False
+
     def cleanup(*_args):
         if stopping[0]:
             return cleanup_ok[0]
@@ -116,20 +127,27 @@ def run_vkms_headless(
                 print(f"[ERROR] Could not stop GNOME capture: {exc}", flush=True)
         if created[0]:
             conn_str = f" {created_connector[0]}" if created_connector[0] else ""
+            if _ensure_kde_physical_enabled(wait_seconds=1.5):
+                print("[VKMS] Re-enabled physical KDE display before removing virtual display.", flush=True)
             print(f"[VKMS] Removing{conn_str} through monitorize-vkms", flush=True)
-            try:
-                res = vkms_client.remove_display(VKMS_SLOTS[slot], generation[0])
-                if not res.get("success", True):
+            for attempt in range(2):
+                try:
+                    res = vkms_client.remove_display(VKMS_SLOTS[slot], generation[0])
+                    if not res.get("success", True):
+                        message = str(res.get("message", "unknown error"))
+                        if attempt == 0 and "last active kwin output" in message.lower() and _ensure_kde_physical_enabled(wait_seconds=1.5):
+                            continue
+                        cleanup_ok[0] = False
+                        print(f"[ERROR] VKMS cleanup failed: {message}", flush=True)
+                    else:
+                        print(f"[VKMS] Virtual display{conn_str} removed", flush=True)
+                    break
+                except Exception as exc:
+                    if attempt == 0 and "last active kwin output" in str(exc).lower() and _ensure_kde_physical_enabled(wait_seconds=1.5):
+                        continue
                     cleanup_ok[0] = False
-                    print(
-                        f"[ERROR] VKMS cleanup failed: {res.get('message', 'unknown error')}",
-                        flush=True,
-                    )
-                else:
-                    print(f"[VKMS] Virtual display{conn_str} removed", flush=True)
-            except Exception as exc:
-                cleanup_ok[0] = False
-                print(f"[ERROR] VKMS cleanup failed: {exc}", flush=True)
+                    print(f"[ERROR] VKMS cleanup failed: {exc}", flush=True)
+                    break
         return cleanup_ok[0]
 
     def stop_from_signal(*_args):
@@ -163,6 +181,9 @@ def run_vkms_headless(
         created_connector[0] = output_name
         generation[0] = result["generation"]
         created[0] = True
+        if os.environ.get("MONITORIZE_DISPLAY_BEHAVIOR", "extend") == "extend":
+            if _ensure_kde_physical_enabled(wait_seconds=1.0):
+                print("[VKMS] Re-enabled physical KDE display for Extend mode.", flush=True)
         ready, _, _ = select.select([sys.stdin], [], [], 0)
         if ready:
             line = sys.stdin.readline()

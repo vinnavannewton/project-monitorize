@@ -6,8 +6,285 @@ retain clone groups, mode IDs, scale and transform, not KDE output commands.
 import copy
 import math
 from pathlib import Path
+import re
+import subprocess
 import time
 from .session_layout import output_identity
+
+_MUTTER_DEST = 'org.gnome.Mutter.DisplayConfig'
+_MUTTER_PATH = '/org/gnome/Mutter/DisplayConfig'
+_PROPS_IFACE = 'org.freedesktop.DBus.Properties'
+
+
+class _GdbusError(RuntimeError):
+    def __init__(self, message, dbus_name=''):
+        super().__init__(message)
+        self._dbus_name = dbus_name
+
+    def get_dbus_name(self):
+        return self._dbus_name
+
+
+def _parse_gvariant_text(text):
+    """Parse GLib gdbus text output (tuples, arrays, dicts, variants, scalars)."""
+    s = text.strip()
+    n = len(s)
+    pos = [0]
+
+    def skip_ws():
+        while pos[0] < n and s[pos[0]] in ' \t\r\n':
+            pos[0] += 1
+
+    def parse_string(quote):
+        pos[0] += 1
+        out = []
+        while pos[0] < n:
+            ch = s[pos[0]]
+            pos[0] += 1
+            if ch == '\\' and pos[0] < n:
+                esc = s[pos[0]]
+                pos[0] += 1
+                if esc in ('u', 'U'):
+                    length = 4 if esc == 'u' else 8
+                    digits = s[pos[0]:pos[0] + length]
+                    if len(digits) != length or not re.fullmatch(r'[0-9a-fA-F]+', digits):
+                        raise ValueError('Invalid Unicode escape in GVariant')
+                    out.append(chr(int(digits, 16)))
+                    pos[0] += length
+                else:
+                    out.append({'a': '\a', 'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r',
+                                't': '\t', 'v': '\v'}.get(esc, esc))
+            elif ch == quote:
+                return ''.join(out)
+            else:
+                out.append(ch)
+        raise ValueError('Unterminated GVariant string')
+
+    def parse_value():
+        skip_ws()
+        if pos[0] >= n:
+            raise ValueError('Unexpected end of GVariant')
+        # Optional type annotation like @a{sv}, @a(ssss), or @as
+        if s[pos[0]] == '@':
+            pos[0] += 1
+            while pos[0] < n and s[pos[0]] not in ' \t\r\n':
+                pos[0] += 1
+            skip_ws()
+        # Optional type prefix word like uint32, int32, double, byte, objectpath
+        match = re.match(r'(?:uint16|uint32|uint64|int16|int32|int64|double|byte|boolean|string|objectpath|signature)\s+', s[pos[0]:])
+        if match:
+            pos[0] += match.end()
+            skip_ws()
+        ch = s[pos[0]]
+        if ch == '<':
+            pos[0] += 1
+            val = parse_value()
+            skip_ws()
+            if pos[0] >= n or s[pos[0]] != '>':
+                raise ValueError('Expected > in GVariant')
+            pos[0] += 1
+            return val
+        if ch in ("'", '"'):
+            return parse_string(ch)
+        if ch == '(':
+            pos[0] += 1
+            items = []
+            skip_ws()
+            if pos[0] < n and s[pos[0]] == ')':
+                pos[0] += 1
+                return tuple(items)
+            while True:
+                items.append(parse_value())
+                skip_ws()
+                if pos[0] < n and s[pos[0]] == ',':
+                    pos[0] += 1
+                    skip_ws()
+                    if pos[0] < n and s[pos[0]] == ')':
+                        pos[0] += 1
+                        return tuple(items)
+                elif pos[0] < n and s[pos[0]] == ')':
+                    pos[0] += 1
+                    return tuple(items)
+                else:
+                    raise ValueError(f'Unexpected token in tuple at {pos[0]}')
+        if ch == '[':
+            pos[0] += 1
+            items = []
+            skip_ws()
+            if pos[0] < n and s[pos[0]] == ']':
+                pos[0] += 1
+                return items
+            while True:
+                items.append(parse_value())
+                skip_ws()
+                if pos[0] < n and s[pos[0]] == ',':
+                    pos[0] += 1
+                    skip_ws()
+                    if pos[0] < n and s[pos[0]] == ']':
+                        pos[0] += 1
+                        return items
+                elif pos[0] < n and s[pos[0]] == ']':
+                    pos[0] += 1
+                    return items
+                else:
+                    raise ValueError(f'Unexpected token in array at {pos[0]}')
+        if ch == '{':
+            pos[0] += 1
+            result = {}
+            skip_ws()
+            if pos[0] < n and s[pos[0]] == '}':
+                pos[0] += 1
+                return result
+            while True:
+                key = parse_value()
+                skip_ws()
+                if pos[0] >= n or s[pos[0]] != ':':
+                    raise ValueError(f'Expected : in dict at {pos[0]}')
+                pos[0] += 1
+                val = parse_value()
+                result[key] = val
+                skip_ws()
+                if pos[0] < n and s[pos[0]] == ',':
+                    pos[0] += 1
+                    skip_ws()
+                    if pos[0] < n and s[pos[0]] == '}':
+                        pos[0] += 1
+                        return result
+                elif pos[0] < n and s[pos[0]] == '}':
+                    pos[0] += 1
+                    return result
+                else:
+                    raise ValueError(f'Unexpected token in dict at {pos[0]}')
+        # Scalar literal (true, false, number)
+        m = re.match(r'[^\s,:)\]}<>]+', s[pos[0]:])
+        if not m:
+            raise ValueError(f'Unexpected character at {pos[0]}: {s[pos[0]:pos[0]+20]!r}')
+        token = m.group(0)
+        pos[0] += len(token)
+        if token == 'true':
+            return True
+        if token == 'false':
+            return False
+        if re.fullmatch(r'-?(?:0x[0-9a-fA-F]+|\d+)', token):
+            return int(token, 0)
+        return float(token)
+
+    value = parse_value()
+    skip_ws()
+    if pos[0] != n:
+        raise ValueError('Unexpected text after GVariant')
+    return value
+
+
+def _gvariant_str(value):
+    escaped = str(value).replace('\\', '\\\\').replace("'", "\\'")
+    return f"'{escaped}'"
+
+
+def _gvariant_prop_dict(mapping):
+    if not mapping:
+        return '@a{sv} {}'
+    entries = []
+    for key, value in mapping.items():
+        if isinstance(value, bool):
+            encoded = f"<{'true' if value else 'false'}>"
+        elif isinstance(value, int):
+            encoded = f'<uint32 {int(value)}>'
+        elif isinstance(value, float):
+            encoded = f'<double {repr(float(value))}>'
+        else:
+            encoded = f'<{_gvariant_str(value)}>'
+        entries.append(f'{_gvariant_str(key)}: {encoded}')
+    return '{' + ', '.join(entries) + '}'
+
+
+class _GioDisplayConfig:
+    """Host-safe Mutter DisplayConfig adapter using PyGObject Gio."""
+    _native_adapter = True
+
+    def __init__(self):
+        from gi.repository import Gio, GLib
+        self._Gio = Gio
+        self._GLib = GLib
+        self._bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+
+    def _call(self, interface, method, params, timeout=3):
+        try:
+            res = self._bus.call_sync(
+                _MUTTER_DEST, _MUTTER_PATH, interface, method,
+                params, None, self._Gio.DBusCallFlags.NONE, int(timeout * 1000), None,
+            )
+            return res.unpack() if res is not None else ()
+        except Exception as exc:
+            msg = str(exc)
+            m = re.search(r'GDBus\.Error:([A-Za-z0-9_.]+):', msg)
+            raise _GdbusError(msg, m.group(1) if m else '') from exc
+
+    def GetCurrentState(self, **_kwargs):
+        return self._call(_MUTTER_DEST, 'GetCurrentState', None)
+
+    def Get(self, iface, prop, **_kwargs):
+        return self._call(_PROPS_IFACE, 'Get', self._GLib.Variant('(ss)', (iface, prop)))[0]
+
+    def Set(self, iface, prop, value, **_kwargs):
+        self._call(_PROPS_IFACE, 'Set', self._GLib.Variant('(ssv)', (iface, prop, self._GLib.Variant('i', int(value)))))
+
+    def ApplyMonitorsConfig(self, serial, method, payload, options, **_kwargs):
+        GLib = self._GLib
+        encoded_groups = []
+        for x, y, scale, transform, primary, members in payload:
+            encoded_members = []
+            for name, mode, props in members:
+                vprops = {}
+                for k, v in props.items():
+                    if isinstance(v, bool):
+                        vprops[k] = GLib.Variant('b', v)
+                    else:
+                        vprops[k] = GLib.Variant('u', int(v))
+                encoded_members.append((str(name), str(mode), vprops))
+            encoded_groups.append((int(x), int(y), float(scale), int(transform), bool(primary), encoded_members))
+        voptions = {str(k): GLib.Variant('u', int(v)) for k, v in options.items()}
+        params = GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})', (int(serial), int(method), encoded_groups, voptions))
+        self._call(_MUTTER_DEST, 'ApplyMonitorsConfig', params)
+
+
+class _GdbusDisplayConfig:
+    """Zero-dependency Mutter DisplayConfig adapter using host gdbus CLI."""
+    _native_adapter = True
+
+    def _call(self, method, *args, timeout=3):
+        cmd = ['gdbus', 'call', '--session', '--dest', _MUTTER_DEST, '--object-path', _MUTTER_PATH, '--method', method, *args]
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 2, check=False)
+        if result.returncode != 0:
+            err = (result.stderr or result.stdout or '').strip()
+            m = re.search(r'GDBus\.Error:([A-Za-z0-9_.]+):', err)
+            raise _GdbusError(err or f'gdbus {method} failed', m.group(1) if m else '')
+        out = result.stdout.strip()
+        return _parse_gvariant_text(out) if out else ()
+
+    def GetCurrentState(self, **_kwargs):
+        return self._call(f'{_MUTTER_DEST}.GetCurrentState')
+
+    def Get(self, iface, prop, **_kwargs):
+        return self._call(f'{_PROPS_IFACE}.Get', str(iface), str(prop))[0]
+
+    def Set(self, iface, prop, value, **_kwargs):
+        self._call(f'{_PROPS_IFACE}.Set', str(iface), str(prop), f'<int32 {int(value)}>')
+
+    def ApplyMonitorsConfig(self, serial, method, payload, options, **_kwargs):
+        groups = []
+        for x, y, scale, transform, primary, members in payload:
+            m_strs = [
+                f"({_gvariant_str(name)}, {_gvariant_str(mode)}, {_gvariant_prop_dict(props)})"
+                for name, mode, props in members
+            ]
+            m_arr = '[' + ', '.join(m_strs) + ']'
+            groups.append(
+                f"({int(x)}, {int(y)}, {repr(float(scale))}, uint32 {int(transform)}, {'true' if primary else 'false'}, {m_arr})"
+            )
+        payload_arg = '[' + ', '.join(groups) + ']'
+        options_arg = _gvariant_prop_dict(options)
+        self._call(f'{_MUTTER_DEST}.ApplyMonitorsConfig', str(int(serial)), str(int(method)), payload_arg, options_arg)
 
 
 class GnomeLayout:
@@ -16,10 +293,16 @@ class GnomeLayout:
 
     def _interface(self):
         if self.interface is None:
-            import dbus
-            bus=dbus.SessionBus()
-            self.interface=dbus.Interface(bus.get_object('org.gnome.Mutter.DisplayConfig',
-                '/org/gnome/Mutter/DisplayConfig',introspect=False),'org.gnome.Mutter.DisplayConfig')
+            try:
+                import dbus
+                bus=dbus.SessionBus()
+                self.interface=dbus.Interface(bus.get_object(_MUTTER_DEST,
+                    _MUTTER_PATH,introspect=False),_MUTTER_DEST)
+            except ImportError:
+                try:
+                    self.interface=_GioDisplayConfig()
+                except Exception:
+                    self.interface=_GdbusDisplayConfig()
         return self.interface
 
     @staticmethod
@@ -73,9 +356,10 @@ class GnomeLayout:
 
     def _commit(self,build):
         interface=self._interface()
+        native=getattr(interface,'_native_adapter',False)
+        dbus=None if native else __import__('dbus')
         for attempt in range(4):
             serial,outputs,groups,properties=self._read()
-            import dbus
             allowed=interface.Get('org.gnome.Mutter.DisplayConfig','ApplyMonitorsConfigAllowed',
                 dbus_interface='org.freedesktop.DBus.Properties',signature='ss',timeout=3)
             if not allowed:raise RuntimeError('Mutter does not permit temporary display configuration.')
@@ -94,11 +378,13 @@ class GnomeLayout:
                         raise RuntimeError('Saved Mutter mode or scale is no longer supported.')
                     monitor_properties={}
                     for key,value in monitor.get('properties',{}).items():
-                        if key in ('color-mode','rgb-range'):monitor_properties[key]=dbus.UInt32(value)
-                        elif key=='is-underscanning':monitor_properties['underscanning']=dbus.Boolean(value)
-                    members.append((monitor['name'],monitor['mode'],dbus.Dictionary(monitor_properties,signature='sv')))
+                        if key in ('color-mode','rgb-range'):
+                            monitor_properties[key]=int(value) if native else dbus.UInt32(value)
+                        elif key=='is-underscanning':
+                            monitor_properties['underscanning']=bool(value) if native else dbus.Boolean(value)
+                    members.append((monitor['name'],monitor['mode'],monitor_properties if native else dbus.Dictionary(monitor_properties,signature='sv')))
                 payload.append((group['x'],group['y'],group['scale'],group['transform'],group['primary'],
-                    dbus.Array(members,signature='(ssa{sv})')))
+                    members if native else dbus.Array(members,signature='(ssa{sv})')))
             def normalized(groups):
                 return sorted((g['x'],g['y'],g['scale'],g['transform'],g['primary'],
                     sorted((m['name'],m['mode'],sorted(m.get('properties',{}).items())) for m in g['monitors'])) for g in groups)
@@ -106,10 +392,13 @@ class GnomeLayout:
                 return
             options={}
             if 'layout-mode' in properties and properties.get('supports-changing-layout-mode'):
-                options['layout-mode']=dbus.UInt32(properties['layout-mode'])
+                options['layout-mode']=int(properties['layout-mode']) if native else dbus.UInt32(properties['layout-mode'])
             try:
-                interface.ApplyMonitorsConfig(dbus.UInt32(serial),dbus.UInt32(1),
-                    dbus.Array(payload,signature='(iiduba(ssa{sv}))'),dbus.Dictionary(options,signature='sv'),signature='uua(iiduba(ssa{sv}))a{sv}',timeout=3)
+                if native:
+                    interface.ApplyMonitorsConfig(int(serial),1,payload,options,timeout=3)
+                else:
+                    interface.ApplyMonitorsConfig(dbus.UInt32(serial),dbus.UInt32(1),
+                        dbus.Array(payload,signature='(iiduba(ssa{sv}))'),dbus.Dictionary(options,signature='sv'),signature='uua(iiduba(ssa{sv}))a{sv}',timeout=3)
             except Exception as error:
                 name=error.get_dbus_name() if hasattr(error,'get_dbus_name') else ''
                 if attempt < 3 and name=='org.freedesktop.DBus.Error.AccessDenied' and 'stale information' in str(error):
@@ -148,9 +437,13 @@ class GnomeLayout:
                     dbus_interface='org.freedesktop.DBus.Properties', signature='ss', timeout=3))
 
     def _set_power_save_mode(self, mode):
-        import dbus
-        self._interface().Set('org.gnome.Mutter.DisplayConfig', 'PowerSaveMode', dbus.Int32(mode),
-                    dbus_interface='org.freedesktop.DBus.Properties', signature='ssv', timeout=3)
+        interface = self._interface()
+        if getattr(interface, '_native_adapter', False):
+            interface.Set('org.gnome.Mutter.DisplayConfig', 'PowerSaveMode', int(mode), timeout=3)
+        else:
+            import dbus
+            interface.Set('org.gnome.Mutter.DisplayConfig', 'PowerSaveMode', dbus.Int32(mode),
+                        dbus_interface='org.freedesktop.DBus.Properties', signature='ssv', timeout=3)
 
     def _finish_native_virtual_only(self, physical, names):
         # Mutter can leave the last physical CRTC scanning out when its final

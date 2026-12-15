@@ -54,8 +54,8 @@ class GpuDiscoveryTest(unittest.TestCase):
                 "0000:01:00.0": "/dev/dri/renderD128",
             }),
             patch.object(gpu, "_run", return_value=(
-                "0, 00000000:01:00.0, NVIDIA RTX A, 0\n"
-                "1, 00000000:02:00.0, NVIDIA Display Only, N/A\n"
+                "0, 00000000:01:00.0, GPU-00000000-0000-1111-0000-000000000000, NVIDIA RTX A, 0\n"
+                "1, 00000000:02:00.0, GPU-00000000-0000-2222-0000-000000000000, NVIDIA Display Only, N/A\n"
             )),
         ):
             devices = gpu.discover_nvidia_h264_gpus()
@@ -63,6 +63,19 @@ class GpuDiscoveryTest(unittest.TestCase):
         self.assertEqual(len(devices), 1)
         self.assertEqual(devices[0]["id"], "0000:01:00.0")
         self.assertEqual(devices[0]["cuda_index"], "0")
+        self.assertEqual(devices[0]["cuda_uuid"], "GPU-00000000-0000-1111-0000-000000000000")
+
+    def test_flatpak_uses_the_host_nvidia_smi(self):
+        with (
+            patch.object(gpu.os.path, "isfile", return_value=True),
+            patch.object(gpu.shutil, "which", return_value="/usr/bin/flatpak-spawn"),
+            patch.object(gpu, "_run", return_value="") as run,
+        ):
+            gpu.discover_nvidia_h264_gpus()
+
+        self.assertEqual(run.call_args.args[0][:4], [
+            "/usr/bin/flatpak-spawn", "--host", "--directory=/", "nvidia-smi",
+        ])
 
     def test_selector_is_hidden_for_one_gpu_and_includes_auto_for_two(self):
         one = ({"id": "0000:01:00.0", "label": "GPU 1"},)

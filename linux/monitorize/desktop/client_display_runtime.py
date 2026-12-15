@@ -70,6 +70,7 @@ class ClientSlot:
     preparation_error: str = ''
     native_layout_prepared: bool = False
     native_stream_ready: bool = False
+    host_guardian_reserved: bool = False
 
 
 class ClientDisplayRuntime(QObject):
@@ -81,6 +82,7 @@ class ClientDisplayRuntime(QObject):
         self.slots = {}
         self.retiring = {}
         self._retiring_configs = {}
+        self._retiring_host_reserved = set()
         self.cleanup_blocked = {}
         self._clean_holders = set()
         self._outcome_buffers = {}
@@ -166,8 +168,8 @@ class ClientDisplayRuntime(QObject):
             finally:
                 host.close()
         de = str(config.get('de', '')).lower()
-        if os.path.isfile('/.flatpak-info') or de not in ('kde', 'gnome', 'hyprland', 'sway', 'niri', 'cinnamon', 'cosmic', 'x11'):
-            self.error = 'Client-controlled displays require a supported native desktop backend.'
+        if de not in ('kde', 'gnome', 'hyprland', 'sway', 'niri', 'cinnamon', 'cosmic', 'x11'):
+            self.error = 'Client-controlled displays require a supported desktop backend.'
             return False
         if creator != 'vkms' and de not in ('kde', 'gnome', 'hyprland', 'sway'):
             self.error = 'This desktop requires the VKMS display backend.'
@@ -324,7 +326,12 @@ class ClientDisplayRuntime(QObject):
             return 'pending', ''
         if 'MONITORIZE_CODEC_PROBE_FAILED' in log:
             slot.permanent_failure = True
-            return 'failed', f"Selected encoder/codec ({slot.config.get('encoder', 'Auto')} / {slot.config.get('codec', 'Auto')}) failed its codec test. Inspect Sunshine logs; no codec fallback was used."
+            encoder = slot.config.get('encoder', 'Auto')
+            from monitorize.platform.gpu_discovery import diagnose_nvidia_encoder_failure
+            nvidia_mismatch = diagnose_nvidia_encoder_failure(encoder, log)
+            if nvidia_mismatch:
+                return 'failed', nvidia_mismatch
+            return 'failed', f"Selected encoder/codec ({encoder} / {slot.config.get('codec', 'Auto')}) failed its codec test. Inspect Sunshine logs; no codec fallback was used."
         conflict = sunshine_port_conflict(log)
         if conflict:
             slot.permanent_failure = True
@@ -366,8 +373,10 @@ class ClientDisplayRuntime(QObject):
             raise ValueError(f'Selected encoding GPU {gpu_id} is unavailable.')
         adapter = device.get('render_node', '') if device else ''
         environment = {}
-        if device and str(config.get('encoder', '')).lower() in ('nvidia', 'nvenc') and device.get('cuda_index'):
-            environment['CUDA_VISIBLE_DEVICES'] = str(device['cuda_index'])
+        if device and str(config.get('encoder', '')).lower() in ('nvidia', 'nvenc'):
+            cuda_device = device.get('cuda_uuid') or device.get('cuda_index')
+            if cuda_device:
+                environment['CUDA_VISIBLE_DEVICES'] = str(cuda_device)
         return adapter, environment
 
     def _check_capture_setup(self, instance, config):
@@ -428,6 +437,24 @@ class ClientDisplayRuntime(QObject):
             slot.error = self.error = str(exc)
             slot.status = 'error'
             return False
+        if (os.path.isfile('/.flatpak-info')
+                and 'MONITORIZE_KMS_BRIDGE_CMD' not in environment
+                and not os.environ.get('MONITORIZE_KMS_BRIDGE_CMD')):
+            from monitorize.desktop.streaming_controller import _sunshine_capture_method
+            from monitorize.platform.sunshine_service import find_flatpak_kms_bridge, get_sunshine_kms_setup_error
+            requested = config.get('capture', 'auto')
+            resolved_capture = (_sunshine_capture_method(config.get('de', ''),
+                                vkms=config.get('virtual_display_creator') == 'vkms')
+                                if requested == 'auto' else requested)
+            if resolved_capture == 'kms':
+                bridge_path = find_flatpak_kms_bridge()
+                if not bridge_path:
+                    message = get_sunshine_kms_setup_error(slot.instance) or 'Host monitorize-kms-bridge helper is not ready.'
+                    slot.permanent_failure = True
+                    slot.error = self.error = message
+                    slot.status = 'error'
+                    return False
+                environment = {**environment, 'MONITORIZE_KMS_BRIDGE_CMD': bridge_path}
         ok, message = sync_sunshine_stream_config('', config.get('encoder', 'Auto'),
             config.get('codec', 'Auto'), config.get('native_pen_touch', True),
             instance=slot.instance, adapter_name=adapter, capture='')
@@ -582,6 +609,16 @@ class ClientDisplayRuntime(QObject):
                 slot.native_stream_ready = True
             elif self.guardian and slot.config.get('display_behavior', 'extend') != 'extend':
                 self.guardian.command('stream', slot=instance, active=True)
+            elif slot.config.get('display_behavior', 'extend') == 'extend' and slot.config.get('de') == 'kde':
+                try:
+                    from monitorize.platform.session_layout import KdeLayout, ensure_kde_extend_physical_enabled
+                    owned_names = list(dict.fromkeys(
+                        [s.target['output_name'] for s in self.slots.values() if s.target.get('output_name')]
+                        + [slot.target['output_name']]
+                    ))
+                    ensure_kde_extend_physical_enabled(KdeLayout(), owned_names)
+                except Exception:
+                    pass
             slot.status = 'streaming'
             self._reply(peer, layout_changed=bool(not native_only and self.guardian and slot.config.get('display_behavior', 'extend') != 'extend'))
         elif operation == 'stream_stopped':
@@ -647,10 +684,18 @@ class ClientDisplayRuntime(QObject):
         slot.preparation_error = ''
         environment = QProcessEnvironment.systemEnvironment()
         environment.insert('PYTHONUNBUFFERED', '1')
+        environment.insert('MONITORIZE_DISPLAY_BEHAVIOR', slot.config.get('display_behavior', 'extend'))
         if slot.config.get('virtual_display_creator') == 'vkms':
             from monitorize.desktop.streaming_controller import _sunshine_capture_method
             requested = slot.config.get('capture', 'auto')
             capture = _sunshine_capture_method(slot.config['de'], vkms=True) if requested == 'auto' else requested
+            if (
+                requested == 'auto'
+                and slot.config['de'] == 'gnome'
+                and os.path.isfile('/.flatpak-info')
+                and capture not in ('kms', 'x11')
+            ):
+                capture = 'pipewire_node'
             environment.insert('MONITORIZE_VKMS_CAPTURE', capture)
             if not slot.manual:
                 environment.insert('MONITORIZE_VKMS_UNATTENDED', '1')
@@ -678,7 +723,12 @@ class ClientDisplayRuntime(QObject):
                                                    os.environ.get('XDG_RUNTIME_DIR') or tempfile.gettempdir())
                 self.guardian.start()
                 self.guardian.command('configure', mode=slot.config['display_behavior'])
-                process.start(sys.executable, self.guardian.relay_args(slot.instance, args))
+                if getattr(self.guardian, 'host_mode', False):
+                    self.guardian.command('reserve', slot=slot.instance)
+                    slot.host_guardian_reserved = True
+                    process.start(sys.executable, ['-m', 'monitorize.streaming.headless_virtual_display', *args])
+                else:
+                    process.start(sys.executable, self.guardian.relay_args(slot.instance, args))
             except (RuntimeError, OSError) as exc:
                 self._holder_failed(slot, process, str(exc))
         else:
@@ -690,12 +740,16 @@ class ClientDisplayRuntime(QObject):
         pending = self._outcome_buffers.get(process, '') + raw
         lines = pending.split('\n')
         self._outcome_buffers[process] = lines.pop()[-MAX_MESSAGE:]
+        use_host_guardian = bool(self.guardian and getattr(self.guardian, 'host_mode', False))
         for line in lines:
             if line.startswith('MONITORIZE_EVENT '):
                 try:
                     outcome = json.loads(line.split(' ', 1)[1])
-                    terminal_event = ('headless_result' if slot.config.get('display_behavior', 'extend') == 'extend'
-                                      else 'guardian_result')
+                    terminal_event = (
+                        'headless_result'
+                        if slot.config.get('display_behavior', 'extend') == 'extend' or use_host_guardian
+                        else 'guardian_result'
+                    )
                     if outcome.get('type') == terminal_event and outcome.get('cleanup_complete') is True:
                         self._clean_holders.add(process)
                 except (ValueError, TypeError):
@@ -738,16 +792,34 @@ class ClientDisplayRuntime(QObject):
         actual_width, actual_height = int(event.get('width') or width), int(event.get('height') or height)
         actual_fps = float(event.get('fps') or fps)
         native_kde = slot.config['de'] == 'kde' and slot.config.get('virtual_display_creator', 'native') == 'native' and not event.get('vkms')
+        portal_kde = bool(event.get('portal')) and native_kde
         width_matches = actual_width == width or (native_kde and actual_width == width - width % 8)
-        fps_matches = (abs(actual_fps - fps) <= max(0.1, fps * 0.01) if native_kde
-                       else math.isclose(actual_fps, fps, rel_tol=0.001, abs_tol=0.01))
+        fps_matches = (
+            True if (portal_kde and math.isclose(actual_fps, 60.0, abs_tol=0.1))
+            else (abs(actual_fps - fps) <= max(0.1, fps * 0.01) if native_kde
+                  else math.isclose(actual_fps, fps, rel_tol=0.001, abs_tol=0.01))
+        )
         if not width_matches or actual_height != height or not math.isfinite(actual_fps) or not fps_matches:
             raise ValueError('Display backend did not apply the requested mode.')
         target = dict(output_name=output, capture=capture, pipewire_node=node,
             width=int(event.get('width') or width), height=int(event.get('height') or height),
             fps=float(event.get('fps') or fps), offset_x=int(event.get('offset_x') or 0), offset_y=int(event.get('offset_y') or 0))
         if self.guardian and slot.config.get('display_behavior', 'extend') != 'extend':
-            self.guardian.command('ready', slot=slot.instance, name=output)
+            ready_kwargs = {'slot': slot.instance, 'name': output}
+            if getattr(self.guardian, 'host_mode', False) and event.get('vkms'):
+                ready_kwargs['vkms_slot'] = str(event.get('display') or '')
+                ready_kwargs['vkms_generation'] = str(event.get('generation') or '')
+            self.guardian.command('ready', **ready_kwargs)
+        elif slot.config.get('display_behavior', 'extend') == 'extend' and slot.config.get('de') == 'kde':
+            try:
+                from monitorize.platform.session_layout import KdeLayout, ensure_kde_extend_physical_enabled
+                owned_names = list(dict.fromkeys(
+                    [s.target['output_name'] for s in self.slots.values() if s.target.get('output_name')]
+                    + [output]
+                ))
+                ensure_kde_extend_physical_enabled(KdeLayout(), owned_names, wait_seconds=1.0)
+            except Exception:
+                pass
         slot.deadline.stop()
         if self._native_virtual_only(slot.config):
             self._prepare_native_layout(slot, target=target)
@@ -815,9 +887,35 @@ class ClientDisplayRuntime(QObject):
                 timer.deleteLater()
         slot.deadline = slot.grace = None
         process, slot.process = slot.process, None
+        host_reserved = slot.host_guardian_reserved
+        slot.host_guardian_reserved = False
+        if host_reserved and self.guardian and getattr(self.guardian, 'host_mode', False):
+            try:
+                self.guardian.command('prepare_release', slot=slot.instance)
+            except (RuntimeError, OSError, ValueError) as exc:
+                self.logAppended.emit('DISPLAY', f'Host display recovery refused holder release: {exc}')
+                if process and process.state() != QProcess.ProcessState.NotRunning:
+                    self.retiring[slot.instance] = process
+                    self._retiring_configs[slot.instance] = dict(slot.config)
+                    self._retiring_host_reserved.add(slot.instance)
+                    process.finished.connect(lambda code, _status: self._retired(slot.instance, process, code))
+                self._block_cleanup(slot.instance)
+                pending, slot.pending = slot.pending, []
+                for peer in pending:
+                    self._reply(peer, False, error='Display recovery failed; virtual display retained.')
+                slot.owner = slot.request_id = ''
+                slot.target = {}
+                slot.native_layout_prepared = False
+                slot.native_stream_ready = False
+                slot.requested = ()
+                slot.healthy_since = 0
+                self.changed.emit()
+                return
         if process and process.state() != QProcess.ProcessState.NotRunning:
             self.retiring[slot.instance] = process
             self._retiring_configs[slot.instance] = dict(slot.config)
+            if host_reserved:
+                self._retiring_host_reserved.add(slot.instance)
             process.finished.connect(lambda code, _status: self._retired(slot.instance, process, code))
             process.write(b'quit\n')
             process.closeWriteChannel()
@@ -829,9 +927,19 @@ class ClientDisplayRuntime(QObject):
         elif process:
             if process.exitCode() != 0 and process not in self._clean_holders:
                 self._block_cleanup(slot.instance)
+            elif host_reserved and self.guardian and getattr(self.guardian, 'host_mode', False):
+                try:
+                    self.guardian.command('release_external', slot=slot.instance)
+                except (RuntimeError, OSError, ValueError):
+                    self._block_cleanup(slot.instance)
             self._clean_holders.discard(process)
             self._outcome_buffers.pop(process, None)
             process.deleteLater()
+        elif host_reserved and self.guardian and getattr(self.guardian, 'host_mode', False):
+            try:
+                self.guardian.command('release_external', slot=slot.instance)
+            except (RuntimeError, OSError, ValueError):
+                self._block_cleanup(slot.instance)
         pending, slot.pending = slot.pending, []
         for peer in pending:
             self._reply(peer, False, error='Display request cancelled.')
@@ -861,9 +969,18 @@ class ClientDisplayRuntime(QObject):
             self._read_holder(slot, process)
         self.retiring.pop(instance)
         self._retiring_configs.pop(instance, None)
+        host_reserved = instance in self._retiring_host_reserved
+        self._retiring_host_reserved.discard(instance)
         self._outcome_buffers.pop(process, None)
-        if exit_code != 0 and process not in self._clean_holders:
+        cleanup_failed = exit_code != 0 and process not in self._clean_holders
+        if cleanup_failed:
             self._block_cleanup(instance)
+        elif host_reserved and self.guardian and getattr(self.guardian, 'host_mode', False):
+            try:
+                self.guardian.command('release_external', slot=instance)
+            except (RuntimeError, OSError, ValueError) as exc:
+                self.logAppended.emit('DISPLAY', f'Host display recovery release failed: {exc}')
+                self._block_cleanup(instance)
         self._clean_holders.discard(process)
         slot = self.slots.get(instance)
         if slot and slot.status == 'stopping':
@@ -918,7 +1035,13 @@ class ClientDisplayRuntime(QObject):
         self.changed.emit()
 
     def _check_engines(self):
-        if self.guardian and self.guardian.process and self.guardian.process.poll() is not None:
+        guardian_dead = False
+        if self.guardian is not None:
+            if getattr(self.guardian, 'host_mode', False):
+                guardian_dead = not self.guardian.is_alive()
+            elif getattr(self.guardian, 'process', None) is not None and self.guardian.process.poll() is not None:
+                guardian_dead = True
+        if guardian_dead:
             from monitorize.streaming.recovery_guardian import recover_before_cleanup
             try:
                 if not recover_before_cleanup():
@@ -981,6 +1104,7 @@ class ClientDisplayRuntime(QObject):
         self._cleanup(slot)
         if not self.slots:
             self._watchdog.stop()
+            self._retire_guardian()
         self.changed.emit()
 
     def pause_idle_for_enrollment(self):

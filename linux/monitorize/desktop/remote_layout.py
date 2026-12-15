@@ -1,7 +1,11 @@
 """Desktop-only layout bridge for the coordinator's borrowed VKMS output."""
 import os
 import tempfile
-from monitorize.platform.session_layout import borrowed_output_name, current_layout_backend
+from monitorize.platform.session_layout import (
+    borrowed_output_name,
+    current_layout_backend,
+    ensure_kde_extend_physical_enabled,
+)
 from monitorize.streaming.recovery_guardian import GuardianClient
 
 
@@ -13,6 +17,7 @@ class RemoteLayout:
         self.guardian=guardian
         self.target=None
         self.mode=None
+        self._extend_checked_target=None
 
     def restore(self):
         if self.target is not None:
@@ -32,7 +37,16 @@ class RemoteLayout:
             raise ValueError('Unsupported remote desktop display behavior.')
         if not active or mode=='extend':
             self.restore()
+            if active and mode == 'extend' and target and self.desktop == 'kde' and self._extend_checked_target != target:
+                self._extend_checked_target = target
+                try:
+                    ensure_kde_extend_physical_enabled(self.backend, [target])
+                except Exception:
+                    pass
+            elif not active:
+                self._extend_checked_target = None
             return
+        self._extend_checked_target = None
         if not target:raise RuntimeError('Remote desktop output identity is unavailable.')
         if self.target==target and self.mode==mode:
             self.guardian.start()

@@ -27,12 +27,19 @@ class HyprlandLayout(KdeLayout):
             raise RuntimeError('Hyprland VKMS needs a verified running Aquamarine 0.15.1 or newer. '
                                'Update Hyprland/Aquamarine, or use compositor-created displays.')
 
+    @staticmethod
+    def _hyprctl(*args):
+        command = ['hyprctl', *args]
+        if os.path.isfile('/.flatpak-info'):
+            return ['flatpak-spawn', '--host', '--directory=/', *command]
+        return command
+
     def run(self,*args):
         instance = getattr(self, '_instance', None)
         if instance is None:
             instance = os.environ.get('HYPRLAND_INSTANCE_SIGNATURE')
             if not instance:
-                result = subprocess.run(['hyprctl', '-j', 'instances'], capture_output=True, text=True, timeout=4, check=True)
+                result = subprocess.run(self._hyprctl('-j', 'instances'), capture_output=True, text=True, timeout=4, check=True)
                 instances = json.loads(result.stdout)
                 if not isinstance(instances, list) or len(instances) != 1:
                     raise RuntimeError('A unique Hyprland instance is required for display recovery.')
@@ -40,7 +47,7 @@ class HyprlandLayout(KdeLayout):
             if not isinstance(instance, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,200}', instance):
                 raise ValueError('Invalid Hyprland instance identity.')
             self._instance = instance
-        result=subprocess.run(['hyprctl','-i',instance,*args],capture_output=True,text=True,timeout=4,check=True)
+        result=subprocess.run(self._hyprctl('-i',instance,*args),capture_output=True,text=True,timeout=4,check=True)
         return result.stdout
 
     def monitor(self, name, *, mode='preferred', position='auto', scale=1, transform=0, disabled=False):

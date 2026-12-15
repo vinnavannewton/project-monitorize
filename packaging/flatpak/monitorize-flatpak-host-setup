@@ -1,0 +1,626 @@
+#!/usr/bin/python3
+"""Root-only host helper for Flatpak (com.vinnavan.monitorize) first-run and KMS setup.
+
+Invoked on the host via `flatpak-spawn --host --directory=/ pkexec ...` so Flatpak
+users get native Polkit password prompts for input (/dev/uinput), firewall
+(firewalld/ufw), and the optional zero-copy monitorize-kms-bridge helper without
+requiring monitorize-vkms to be installed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import fcntl
+import grp
+import hashlib
+import json
+import os
+import pwd
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import time
+import types
+import uuid
+from pathlib import Path
+
+HOST_LIBEXEC_CANDIDATES = (
+    Path("/usr/local/libexec/monitorize"),
+    Path("/var/lib/monitorize/bin"),
+)
+UDEV_UINPUT_RULE_TARGET = Path("/etc/udev/rules.d/70-monitorize-uinput.rules")
+UDEV_ACL_RULE_TARGET = Path("/etc/udev/rules.d/99-monitorize-input-access.rules")
+MODULES_LOAD_TARGET = Path("/etc/modules-load.d/monitorize.conf")
+UFW_PROFILE_TARGET = Path("/etc/ufw/applications.d/monitorize")
+RECEIPT_DIR = Path("/var/lib/monitorize/setup")
+CAP_SYS_ADMIN = 21
+
+
+def command_path(*candidates: str) -> str | None:
+    for candidate in candidates:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def command_result(command: list[str]) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            command,
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=20,
+            env={**os.environ, "LC_ALL": "C"},
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"Could not complete {command[0]}: {exc}") from exc
+
+
+def run(command: list[str]) -> str:
+    result = command_result(command)
+    if result.returncode:
+        detail = result.stderr.strip() or result.stdout.strip() or "command failed"
+        raise RuntimeError(f"{' '.join(command[:2])}: {detail}")
+    return result.stdout
+
+
+def invoking_user() -> str:
+    raw_uid = os.environ.get("PKEXEC_UID", "")
+    if not raw_uid.isdigit():
+        raise RuntimeError("This helper must be started through polkit.")
+    try:
+        return pwd.getpwuid(int(raw_uid)).pw_name
+    except KeyError as exc:
+        raise RuntimeError("The authorizing user no longer exists.") from exc
+
+
+def _read_asset_bytes(assets_dir: Path, filename: str, *, max_size: int = 8 * 1024 * 1024) -> bytes:
+    path = assets_dir / filename
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_size:
+            raise ValueError(f"Invalid Flatpak host-setup asset: {filename}")
+        data = stream.read(max_size + 1)
+    if len(data) > max_size:
+        raise ValueError(f"Flatpak host-setup asset exceeds size limit: {filename}")
+    return data
+
+
+def load_asset_module(assets_dir: Path, name: str):
+    path = assets_dir / f"{name}.py"
+    data = _read_asset_bytes(assets_dir, f"{name}.py", max_size=1024 * 1024)
+    module = types.ModuleType("monitorize_flatpak_setup_" + name)
+    module.__file__ = str(path)
+    sys.modules[module.__name__] = module
+    exec(compile(data, str(path), "exec"), module.__dict__)
+    return module
+
+
+def ensure_root_directory(directory: Path, *, create: bool = False) -> bool:
+    """Check each ancestor without following symlinks and optionally create missing directories."""
+    missing: list[Path] = []
+    for ancestor in (*reversed(directory.parents), directory):
+        try:
+            info = ancestor.lstat()
+        except FileNotFoundError:
+            if not create:
+                return False
+            missing.append(ancestor)
+            continue
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError(f"Unsafe host destination directory: {ancestor}")
+    for path in missing:
+        path.mkdir(mode=0o755)
+        os.chown(path, 0, 0)
+    return True
+
+
+def write_root_file(path: Path, data: bytes, *, mode: int = 0o644, gid: int = 0, prepare=None) -> None:
+    ensure_root_directory(path.parent, create=True)
+    if path.is_symlink():
+        raise ValueError(f"Refusing to overwrite symlink: {path}")
+    temporary = path.parent / (".monitorize-flatpak-" + secrets.token_hex(8))
+    try:
+        fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+        with os.fdopen(fd, "wb") as stream:
+            os.fchown(stream.fileno(), 0, gid)
+            os.fchmod(stream.fileno(), mode)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if prepare is not None:
+            prepare(temporary)
+        os.replace(temporary, path)
+        dir_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def choose_host_libexec_dir() -> Path:
+    last_error: OSError | ValueError | None = None
+    for candidate in HOST_LIBEXEC_CANDIDATES:
+        try:
+            probe = candidate / (".monitorize-probe-" + secrets.token_hex(6))
+            ensure_root_directory(candidate, create=True)
+            fd = os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+            os.close(fd)
+            probe.unlink(missing_ok=True)
+            return candidate
+        except (OSError, ValueError) as exc:
+            last_error = exc
+            continue
+    raise RuntimeError(f"No writable host helper directory is available: {last_error}")
+
+
+def ensure_group_membership(username: str, group_name: str) -> tuple[grp.struct_group, pwd.struct_passwd, bool]:
+    try:
+        group = grp.getgrnam(group_name)
+    except KeyError:
+        groupadd = command_path("/usr/sbin/groupadd", "/usr/bin/groupadd")
+        if not groupadd:
+            raise RuntimeError("The groupadd utility is not installed.")
+        run([groupadd, "--system", group_name])
+        group = grp.getgrnam(group_name)
+
+    try:
+        user = pwd.getpwnam(username)
+    except KeyError as exc:
+        raise RuntimeError(f"User account {username} could not be resolved.") from exc
+
+    if user.pw_gid == group.gr_gid or username in group.gr_mem:
+        return group, user, False
+
+    usermod = command_path("/usr/sbin/usermod", "/usr/bin/usermod")
+    if not usermod:
+        raise RuntimeError("The usermod utility is not available.")
+    run([usermod, "-aG", group_name, "--", username])
+    updated = grp.getgrnam(group_name)
+    if username not in updated.gr_mem and user.pw_gid != updated.gr_gid:
+        raise RuntimeError(f"Account enrollment in {group_name} could not be verified.")
+    return updated, user, True
+
+
+def input_rule_diagnostics() -> str:
+    matches: list[str] = []
+    for directory in ("/usr/lib/udev/rules.d", "/run/udev/rules.d", "/etc/udev/rules.d"):
+        if not os.path.isdir(directory):
+            continue
+        for path in sorted(Path(directory).glob("*.rules")):
+            try:
+                if path.is_symlink() or any(
+                    "uinput" in line and not line.lstrip().startswith("#")
+                    for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
+                ):
+                    matches.append(str(path))
+            except OSError:
+                continue
+    return ", ".join(matches) or "none readable; check the udev journal"
+
+
+def enable_input(username: str, assets_dir: Path) -> tuple[bool, str]:
+    uinput_rule = _read_asset_bytes(assets_dir, "70-monitorize-uinput.rules", max_size=4096)
+    input_access_bytes = _read_asset_bytes(assets_dir, "input_access.py", max_size=1024 * 1024)
+    libexec_dir = choose_host_libexec_dir()
+    installed_input_access = libexec_dir / "input_access.py"
+    write_root_file(installed_input_access, input_access_bytes, mode=0o644)
+
+    acl_rule = (
+        "# Apply the dedicated group ACL after final udev owner/mode assignments.\n"
+        f'ACTION=="add|change", KERNEL=="uinput", SUBSYSTEM=="misc", '
+        f'RUN+="/usr/bin/python3 -I {installed_input_access}"\n'
+    ).encode("utf-8")
+    write_root_file(UDEV_UINPUT_RULE_TARGET, uinput_rule, mode=0o644)
+    write_root_file(UDEV_ACL_RULE_TARGET, acl_rule, mode=0o644)
+    write_root_file(MODULES_LOAD_TARGET, b"uinput\n", mode=0o644)
+
+    group, user, enrolled_now = ensure_group_membership(username, "monitorize-input")
+
+    modprobe = command_path("/usr/sbin/modprobe", "/usr/bin/modprobe", "/sbin/modprobe")
+    if not modprobe:
+        raise RuntimeError("modprobe is not installed.")
+    run([modprobe, "uinput"])
+
+    udevadm = command_path("/usr/bin/udevadm", "/usr/sbin/udevadm", "/bin/udevadm")
+    if not udevadm:
+        raise RuntimeError("udevadm is not installed.")
+    run([udevadm, "control", "--reload-rules"])
+    run([udevadm, "trigger", "--settle", "--action=add", "--subsystem-match=misc", "--sysname-match=uinput"])
+
+    access = load_asset_module(assets_dir, "input_access")
+    try:
+        access.grant_device_access(user.pw_uid)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise RuntimeError(
+            "Could not grant dedicated Monitorize input access: "
+            + str(exc)
+            + ". Relevant udev rules: "
+            + input_rule_diagnostics()
+        ) from exc
+
+    try:
+        node = Path("/dev/uinput").stat()
+    except OSError as exc:
+        raise RuntimeError("The /dev/uinput device is missing after loading uinput.") from exc
+
+    if not access.device_group_ready(node, group.gr_gid):
+        raise RuntimeError(
+            f"The uinput device does not grant monitorize-input read/write access: "
+            f"actual gid={node.st_gid}, mode={stat.S_IMODE(node.st_mode):04o}; "
+            f"expected gid={group.gr_gid}, group read/write. Conflicting udev rules: "
+            + input_rule_diagnostics()
+        )
+
+    try:
+        descriptor = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        os.close(descriptor)
+    except OSError as exc:
+        raise RuntimeError(f"The uinput driver is not usable: {exc}") from exc
+
+    if enrolled_now:
+        return True, "Input permission configured. Log out and back in if this session cannot use input yet."
+    return False, "Input permission is configured and verified."
+
+
+def enable_firewall(
+    assets_dir: Path,
+    zones: list[str] | None = None,
+    fingerprint: str | None = None,
+    evidence: dict | None = None,
+) -> str:
+    messages: list[str] = []
+    scope_module = load_asset_module(assets_dir, "firewall_scope")
+    policy_module = load_asset_module(assets_dir, "firewall_policy")
+
+    def diagnose(operation):
+        try:
+            operation()
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            messages.append("Connection verification needs a Moonlight test. Additional firewall policy: " + str(exc))
+            if evidence is not None:
+                evidence["policy_diagnostic"] = str(exc)
+        if evidence is not None:
+            evidence["connectivity_verified"] = False
+
+    firewall_cmd = command_path("/usr/bin/firewall-cmd", "/usr/sbin/firewall-cmd")
+    scope = scope_module.snapshot(firewall_cmd, command_result)
+    firewalld_active = scope["running"]
+    selected = scope_module.choose_zones(scope, zones, fingerprint)
+    if evidence is not None:
+        evidence.update(scope_module.evidence(scope, selected))
+
+    if firewall_cmd and firewalld_active:
+        for zone in selected:
+            for scope_args in (["--permanent"], []):
+                command = [firewall_cmd, *scope_args, "--zone=" + zone]
+                for port in scope_module.PORTS:
+                    run([*command, "--add-port=" + port])
+                    if run([*command, "--query-port=" + port]).strip() != "yes":
+                        raise RuntimeError(
+                            f"Could not verify Monitorize port {port} in zone {zone}. "
+                            "Some selected ports may already be configured; retry is safe."
+                        )
+        messages.append("Firewalld ports verified in selected networks: " + ", ".join(selected) + ".")
+
+    ufw = command_path("/usr/sbin/ufw", "/usr/bin/ufw")
+    if ufw:
+        state = command_result([ufw, "status"])
+        if state.returncode:
+            raise RuntimeError("Could not check UFW status: " + (state.stderr.strip() or state.stdout.strip()))
+        lines = state.stdout.splitlines()
+        if "Status: active" in lines:
+            ufw_profile = _read_asset_bytes(assets_dir, "monitorize.ufw.profile", max_size=4096)
+            write_root_file(UFW_PROFILE_TARGET, ufw_profile, mode=0o644)
+            run([ufw, "allow", "Monitorize"])
+            run([ufw, "app", "update", "Monitorize"])
+            rules = run([ufw, "status"])
+            if not any(
+                line.split() and line.split()[0] == "Monitorize" and "ALLOW" in line.split()
+                for line in rules.splitlines()
+            ):
+                raise RuntimeError("Could not verify the Monitorize UFW rule.")
+            messages.append("UFW Monitorize allow rule configured.")
+            diagnose(
+                lambda: policy_module.verify_ufw(
+                    command_path,
+                    run,
+                    scope_module.PORTS,
+                    trusted_nft_tables=(("inet", "firewalld"),) if firewalld_active else (),
+                )
+            )
+        elif "Status: inactive" not in lines:
+            raise RuntimeError("Could not recognize UFW status; existing rules were preserved.")
+
+    if firewalld_active:
+        diagnose(
+            lambda: policy_module.verify_firewalld(
+                firewall_cmd, selected, command_path, run, scope_module.PORTS
+            )
+        )
+
+    if not messages:
+        for name in ("iptables-save", "ip6tables-save", "iptables-legacy-save", "ip6tables-legacy-save"):
+            if name.startswith("ip6") and not policy_module.ipv6_enabled():
+                continue
+            reader = command_path("/usr/sbin/" + name, "/usr/bin/" + name)
+            if reader:
+                result = command_result([reader])
+                if result.returncode or policy_module.parse_save(result.stdout):
+                    raise RuntimeError(
+                        "Firewall access is unverified: unmanaged iptables rules exist or could not be inspected. "
+                        "Existing policy was preserved."
+                    )
+        nft = command_path("/usr/sbin/nft", "/usr/bin/nft")
+        if nft:
+            result = command_result([nft, "list", "ruleset"])
+            if result.returncode or result.stdout.strip():
+                raise RuntimeError(
+                    "Firewall access is unverified: an unmanaged ruleset exists or could not be inspected. "
+                    "Configure Monitorize ports in your firewall manager."
+                )
+        return "No active supported firewall detected. No rules changed; external or custom firewall access remains unverified."
+    return " ".join(messages)
+
+
+def _grant_cap_sys_admin_permitted(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        try:
+            lib = ctypes.CDLL("libcap.so.2", use_errno=True)
+            lib.cap_get_fd.argtypes = [ctypes.c_int]
+            lib.cap_get_fd.restype = ctypes.c_void_p
+            lib.cap_init.restype = ctypes.c_void_p
+            lib.cap_set_flag.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.POINTER(ctypes.c_int),
+                ctypes.c_int,
+            ]
+            lib.cap_set_fd.argtypes = [ctypes.c_int, ctypes.c_void_p]
+            lib.cap_get_flag.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.POINTER(ctypes.c_int),
+            ]
+            lib.cap_free.argtypes = [ctypes.c_void_p]
+        except OSError:
+            lib = None
+
+        if lib is not None:
+            caps = lib.cap_init()
+            if not caps:
+                raise RuntimeError("Could not initialize file capabilities for monitorize-kms-bridge.")
+            try:
+                capability = ctypes.c_int(CAP_SYS_ADMIN)
+                if lib.cap_set_flag(caps, 1, 1, ctypes.byref(capability), 1) != 0 or lib.cap_set_fd(descriptor, caps) != 0:
+                    raise RuntimeError(
+                        "Could not grant cap_sys_admin+p to monitorize-kms-bridge: "
+                        + os.strerror(ctypes.get_errno())
+                    )
+            finally:
+                lib.cap_free(caps)
+            verified = lib.cap_get_fd(descriptor)
+            if not verified:
+                raise RuntimeError("Could not verify file capabilities on monitorize-kms-bridge.")
+            try:
+                flag = ctypes.c_int()
+                if lib.cap_get_flag(verified, CAP_SYS_ADMIN, 1, ctypes.byref(flag)) != 0 or flag.value != 1:
+                    raise RuntimeError("cap_sys_admin+p verification failed on monitorize-kms-bridge.")
+            finally:
+                lib.cap_free(verified)
+            return
+    finally:
+        os.close(descriptor)
+
+    setcap = command_path("/usr/sbin/setcap", "/usr/bin/setcap", "/sbin/setcap")
+    getcap = command_path("/usr/sbin/getcap", "/usr/bin/getcap", "/sbin/getcap")
+    if not setcap or not getcap:
+        raise RuntimeError("Neither libcap.so.2 nor setcap/getcap is available on this host.")
+    run([setcap, "cap_sys_admin+p", str(path)])
+    output = run([getcap, "--", str(path)]).lower()
+    if not re.search(r"\b(?:cap_[a-z0-9_]+,)*cap_sys_admin(?:,cap_[a-z0-9_]+)*=[eip]*p[eip]*\b", output):
+        raise RuntimeError("Could not verify cap_sys_admin+p on monitorize-kms-bridge.")
+
+
+def _grant_user_rx_acl(path: Path, uid: int) -> None:
+    """Allow the authorizing user immediate rx access before relogin without opening to others."""
+    setfacl = command_path("/usr/bin/setfacl", "/usr/sbin/setfacl", "/bin/setfacl")
+    if not setfacl:
+        return
+    command_result([setfacl, "-m", f"u:{uid}:rx", str(path)])
+
+
+def install_kms_bridge(username: str, assets_dir: Path) -> str:
+    bridge_bytes = _read_asset_bytes(assets_dir, "monitorize-kms-bridge", max_size=8 * 1024 * 1024)
+    if len(bridge_bytes) < 4 or bridge_bytes[:4] != b"\x7fELF":
+        raise RuntimeError("Bundled monitorize-kms-bridge is not a valid ELF executable.")
+
+    actual_sha = hashlib.sha256(bridge_bytes).hexdigest()
+    expected_line = _read_asset_bytes(assets_dir, "monitorize-kms-bridge.sha256", max_size=4096).decode("utf-8").strip()
+    expected_sha = expected_line.split()[0].lower() if expected_line else ""
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_sha) or expected_sha != actual_sha:
+        raise RuntimeError("Bundled monitorize-kms-bridge checksum verification failed.")
+
+    group, user, _ = ensure_group_membership(username, "monitorize-kms")
+    libexec_dir = choose_host_libexec_dir()
+    target = libexec_dir / "monitorize-kms-bridge"
+    def prepare_bridge(path: Path) -> None:
+        _grant_user_rx_acl(path, user.pw_uid)
+        _grant_cap_sys_admin_permitted(path)
+
+    write_root_file(target, bridge_bytes, mode=0o750, gid=group.gr_gid, prepare=prepare_bridge)
+    write_root_file(
+        libexec_dir / "monitorize-kms-bridge.sha256",
+        f"{actual_sha}  monitorize-kms-bridge\n".encode("utf-8"),
+        mode=0o644,
+    )
+    for other_dir in HOST_LIBEXEC_CANDIDATES:
+        if other_dir == libexec_dir:
+            continue
+        try:
+            if ensure_root_directory(other_dir):
+                for stale_name in ("monitorize-kms-bridge", "monitorize-kms-bridge.sha256"):
+                    (other_dir / stale_name).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            continue
+    return f"KMS capture bridge installed and verified at {target}."
+
+
+def remove_kms_bridge() -> dict[str, object]:
+    removed: list[str] = []
+    for directory in HOST_LIBEXEC_CANDIDATES:
+        if not ensure_root_directory(directory):
+            continue
+        for name in ("monitorize-kms-bridge", "monitorize-kms-bridge.sha256"):
+            candidate = directory / name
+            if candidate.exists() or candidate.is_symlink():
+                candidate.unlink()
+                if name == "monitorize-kms-bridge":
+                    removed.append(str(candidate))
+    if removed:
+        return {"success": True, "message": "Removed KMS capture bridge: " + ", ".join(removed)}
+    return {"success": True, "message": "KMS capture bridge was not installed."}
+
+
+def write_setup_receipt(username: str, result: dict) -> None:
+    uid = pwd.getpwnam(username).pw_uid
+    write_root_file(RECEIPT_DIR / f"{uid}.json", json.dumps(result).encode("utf-8"), mode=0o644)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Configure host permissions for Monitorize Flatpak.")
+    parser.add_argument("--assets-dir", default=str(Path(__file__).resolve().parent))
+    parser.add_argument("--input", action="store_true", help="Configure /dev/uinput and monitorize-input group")
+    parser.add_argument("--firewall", action="store_true", help="Allow Monitorize through an active firewall")
+    parser.add_argument("--firewall-zone", action="append", help="Explicit firewalld network scope")
+    parser.add_argument("--firewall-context", help="Network snapshot fingerprint shown before authorization")
+    parser.add_argument("--kms-bridge", action="store_true", help="Install host monitorize-kms-bridge helper")
+    parser.add_argument("--remove-kms-bridge", action="store_true", help="Remove host monitorize-kms-bridge helper")
+    parser.add_argument("--recover-networkmanager", action="store_true", help="Start the configured NetworkManager service")
+    parser.add_argument("--request-id", help="First-run request identity supplied by the desktop")
+    args = parser.parse_args()
+
+    if (args.firewall_zone or args.firewall_context) and not args.firewall:
+        parser.error("Firewall network scope requires --firewall.")
+    if args.request_id is not None and (
+        len(args.request_id) != 32 or any(char not in "0123456789abcdef" for char in args.request_id)
+    ):
+        parser.error("Invalid setup request identity.")
+    setup = args.input or args.firewall or args.kms_bridge
+    if sum((bool(setup), args.remove_kms_bridge, args.recover_networkmanager)) != 1:
+        parser.error("Select setup actions, --remove-kms-bridge, or --recover-networkmanager.")
+    if os.geteuid() != 0:
+        raise RuntimeError("This helper requires root privileges.")
+
+    username = invoking_user()
+    assets_dir = Path(args.assets_dir).resolve(strict=True)
+    if not assets_dir.is_dir():
+        raise RuntimeError("Flatpak host-setup assets directory is missing.")
+
+    lock = os.open("/run/monitorize-system-setup.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(lock)
+        raise RuntimeError("Another system setup is running. Wait for it to finish, then refresh status.")
+
+    try:
+        if args.remove_kms_bridge:
+            print(json.dumps(remove_kms_bridge()))
+            return 0
+        if args.recover_networkmanager:
+            recovery = load_asset_module(assets_dir, "system_recovery")
+            result = recovery.start_networkmanager(run)
+            print(json.dumps(result))
+            return 0 if result["success"] else 1
+
+        logout_required = False
+        selected = []
+        if args.input:
+            def configure_input():
+                nonlocal logout_required
+                logout_required, message = enable_input(username, assets_dir)
+                return message
+
+            selected.append(("input", configure_input))
+        if args.firewall:
+            firewall_evidence: dict = {}
+
+            def configure_firewall():
+                return enable_firewall(assets_dir, args.firewall_zone, args.firewall_context, firewall_evidence)
+
+            selected.append(("firewall", configure_firewall))
+        if args.kms_bridge:
+            def configure_kms_bridge():
+                return install_kms_bridge(username, assets_dir)
+
+            selected.append(("kms_bridge", configure_kms_bridge))
+
+        state = load_asset_module(assets_dir, "setup_state")
+        uid = pwd.getpwnam(username).pw_uid
+        try:
+            previous = state.read_receipt(uid)
+        except ValueError:
+            previous = None
+
+        receipt = state.new_receipt(
+            uid,
+            [name for name, _ in selected],
+            args.request_id or uuid.uuid4().hex,
+            previous,
+        )
+        write_setup_receipt(username, receipt)
+
+        for name, operation in selected:
+            receipt["actions"][name] = {
+                "state": "started",
+                "success": False,
+                "message": "Checking and applying setup.",
+            }
+            receipt["updated"] = time.time()
+            write_setup_receipt(username, receipt)
+            try:
+                outcome = {"state": "succeeded", "success": True, "message": operation()}
+            except Exception as exc:
+                outcome = {"state": "failed", "success": False, "message": str(exc)}
+            if name == "firewall":
+                outcome["evidence"] = firewall_evidence
+            receipt["actions"][name] = outcome
+            receipt["history"][name] = outcome
+            receipt["updated"] = time.time()
+            write_setup_receipt(username, receipt)
+
+        actions = receipt["actions"]
+        success = all(value["success"] for value in actions.values())
+        result = dict(
+            success=success,
+            actions=actions,
+            logout_required=logout_required,
+            message=" ".join(value["message"] for value in actions.values()),
+            request_id=receipt["request_id"],
+            protocol=state.PROTOCOL,
+        )
+        receipt.update(phase="finished", updated=time.time())
+        write_setup_receipt(username, receipt)
+        print(json.dumps(result))
+        return 0 if success else 1
+    finally:
+        os.close(lock)
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except (RuntimeError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(json.dumps({"success": False, "message": str(exc)}))
+        raise SystemExit(1)

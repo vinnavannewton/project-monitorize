@@ -1,4 +1,4 @@
-%global sunshine_commit 3401e1d4efce853cb4fe2efee5a1b0f002a1b73f
+%global sunshine_commit 6d4b505fdf23cc299eb09081e8c636e6bf0f77c1
 %global cuda_version 12.9.1
 %global cuda_build 575.57.08
 %global cuda_sha256 0f6d806ddd87230d2adbe8a6006a9d20144fdbda9de2d6acc677daa5d036417a

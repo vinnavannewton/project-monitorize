@@ -18,15 +18,19 @@ class NiriLayout:
         self.socket_identity = None
 
     def run(self, *args):
-        socket = Path(os.environ.get('NIRI_SOCKET', ''))
-        info = socket.stat()
-        if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
-            raise RuntimeError('Niri IPC socket does not belong to this user.')
-        identity = (info.st_dev, info.st_ino)
-        if self.socket_identity is not None and self.socket_identity != identity:
-            raise RuntimeError('Niri compositor changed; recovery remains pending.')
-        self.socket_identity = identity
-        result = subprocess.run(['niri', 'msg', '--json', *args], capture_output=True, text=True, timeout=5, check=True)
+        if os.path.isfile('/.flatpak-info'):
+            command = ['flatpak-spawn', '--host', '--directory=/', 'niri', 'msg', '--json', *args]
+        else:
+            socket = Path(os.environ.get('NIRI_SOCKET', ''))
+            info = socket.stat()
+            if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+                raise RuntimeError('Niri IPC socket does not belong to this user.')
+            identity = (info.st_dev, info.st_ino)
+            if self.socket_identity is not None and self.socket_identity != identity:
+                raise RuntimeError('Niri compositor changed; recovery remains pending.')
+            self.socket_identity = identity
+            command = ['niri', 'msg', '--json', *args]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=5, check=True)
         if len(result.stdout) > 1048576:
             raise ValueError('Niri output response exceeds its bound.')
         if args and args[0] == 'action' and not result.stdout.strip():

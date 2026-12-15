@@ -12,11 +12,36 @@ PORTS = ('50084/tcp', '50089/tcp', '50090/tcp', '50110/tcp',
          '50098-50110/udp', '51098-51110/udp', '5353/udp')
 
 
+def _is_flatpak():
+    return os.path.isfile('/.flatpak-info')
+
+
+def _host_firewall_cmd():
+    spawn = shutil.which('flatpak-spawn')
+    if not spawn:
+        return None
+    result = subprocess.run(
+        [spawn, '--host', '--directory=/', 'sh', '-c', 'command -v firewall-cmd'],
+        stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=5, check=False,
+        env={**os.environ, 'LC_ALL': 'C'},
+    )
+    if result.returncode != 0:
+        return None
+    path = result.stdout.strip().splitlines()[0] if result.stdout.strip() else ''
+    return path if path.startswith('/') else None
+
+
 def execute(command):
     # firewalld 2.4 retries a missing D-Bus connection for ten seconds, even
     # for --state. Allow that bounded wait to report NOT_RUNNING (252).
     timeout = 15 if command[1:] == ['--state'] else 5
-    return subprocess.run(command, stdin=subprocess.DEVNULL, text=True, capture_output=True,
+    effective = command
+    if _is_flatpak():
+        spawn = shutil.which('flatpak-spawn')
+        if not spawn:
+            raise RuntimeError('flatpak-spawn is not available to inspect host firewall networks.')
+        effective = [spawn, '--host', '--directory=/', *command]
+    return subprocess.run(effective, stdin=subprocess.DEVNULL, text=True, capture_output=True,
                           timeout=timeout, check=False, env={**os.environ, 'LC_ALL': 'C'})
 
 
@@ -154,7 +179,7 @@ def saved_scope():
 
 def discover():
     try:
-        executable = shutil.which('firewall-cmd')
+        executable = _host_firewall_cmd() if _is_flatpak() else shutil.which('firewall-cmd')
         current = snapshot(executable)
         return {**current, **assess(current, saved_scope(), executable), 'available': True}
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:

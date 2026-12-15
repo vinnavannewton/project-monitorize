@@ -135,7 +135,6 @@ class WifiOperations:
     def discover(self):
         bus=None
         try:
-            if os.path.isfile('/.flatpak-info'):raise NmProblem('unsupported')
             bus=self.factory()
             manager=self._manager(bus)
             active=set();ethernet=False
@@ -167,7 +166,6 @@ class WifiOperations:
         bus=None;updated=None;dispatched=False
         result=dict(success=False,uuid=str(uuid),configured=False,boot_verified=False)
         try:
-            if os.path.isfile('/.flatpak-info'):raise NmProblem('unsupported')
             if not str(expected_version).isdigit() or not 0<int(expected_version)<2**64:
                 raise NmProblem('profile_changed')
             bus=self.factory();self._manager(bus)

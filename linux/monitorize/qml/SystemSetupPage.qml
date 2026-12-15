@@ -15,9 +15,14 @@ Item {
     property bool firstRun: false
     property bool inputReady: false
     property string inputStateMessage: ""
+    property bool isFlatpak: false
+    property bool kmsBridgeReady: false
+    property string kmsBridgeMessage: ""
     property bool completionSent: false
     signal configurationSaved()
-    property bool logoutRequired: false
+    property bool inputLogoutRequired: false
+    property bool kmsBridgeLogoutRequired: false
+    readonly property bool logoutRequired: inputLogoutRequired || kmsBridgeLogoutRequired
     property var completedActions: ({})
     property var firewallScope: ({checking: true, zones: []})
     property var selectedZones: []
@@ -35,22 +40,30 @@ Item {
         page.statusSucceeded = false
         page.statusFailed = !setupAvailable || page.helperInterrupted || (status["request_succeeded"] === false && !!status["result_message"])
         page.completedActions = status["completed_actions"] || ({})
-        page.logoutRequired = status["logout_required"] === true
+        page.inputLogoutRequired = status["logout_required"] === true
         page.inputReady = status["input_ready"] === true
         page.inputStateMessage = status["input_message"] || "Input has not been configured."
-        inputCheck.checked = !page.completedActions["input"] || (!status["input_ready"] && !page.logoutRequired)
+        page.isFlatpak = status["is_flatpak"] === true
+        page.kmsBridgeReady = status["kms_bridge_ready"] === true
+        page.kmsBridgeLogoutRequired = page.isFlatpak && status["kms_bridge_code"] === "logout_required"
+        page.kmsBridgeMessage = status["kms_bridge_message"] || "Installs the small host KMS helper so zero-copy KMS capture works inside Flatpak."
+        inputCheck.checked = !page.completedActions["input"] || (!status["input_ready"] && !page.inputLogoutRequired)
         firewallCheck.checked = !page.completedActions["firewall"] || status["firewall_scope_current"] === false
+        kmsBridgeCheck.checked = page.isFlatpak && !page.kmsBridgeReady && !page.kmsBridgeLogoutRequired
         if (!setupAvailable) page.statusMessage = status["message"] || "System setup prerequisites need repair."
         else if (page.helperBusy) page.statusMessage = "System setup is still running. Waiting for its verified result…"
         else if (status["interrupted"]) page.statusMessage = status["message"] || "Previous setup was interrupted. Completed steps were recovered; retry verifies any unfinished steps."
-        else if (page.logoutRequired) page.statusMessage = status["input_message"]
+        else if (page.inputLogoutRequired) page.statusMessage = page.inputStateMessage
+        else if (page.kmsBridgeLogoutRequired) page.statusMessage = page.kmsBridgeMessage
         else if (status["result_message"]) page.statusMessage = status["result_message"]
         let selected = status["selected_actions"] || []
         let inputSelected = selected.indexOf("input") !== -1
-        let firstRunSelection = inputSelected || selected.indexOf("firewall") !== -1
+        let kmsBridgeSelected = selected.indexOf("kms_bridge") !== -1
+        let firstRunSelection = inputSelected || selected.indexOf("firewall") !== -1 || kmsBridgeSelected
+        let kmsBridgeUnverified = kmsBridgeSelected && !page.kmsBridgeReady && !page.kmsBridgeLogoutRequired
         if (setupAvailable && !page.helperBusy && !status["interrupted"] &&
-                status["request_succeeded"] && firstRunSelection &&
-                (!inputSelected || status["input_ready"] || page.logoutRequired)) {
+                status["request_succeeded"] && firstRunSelection && !kmsBridgeUnverified &&
+                (!inputSelected || status["input_ready"] || page.inputLogoutRequired)) {
             if (selected.indexOf("firewall") !== -1 && typeof backend.refreshFirewallScope === "function") {
                 page.waitingForScope = true
                 backend.refreshFirewallScope()
@@ -58,6 +71,10 @@ Item {
         }
         if (!page.helperBusy && !page.helperInterrupted && status["firewall_scope_current"] === false && status["firewall_scope_message"])
             page.statusMessage = status["firewall_scope_message"]
+        if (!page.helperBusy && !page.helperInterrupted && status["request_succeeded"] && kmsBridgeUnverified) {
+            page.statusFailed = true
+            page.statusMessage = page.kmsBridgeMessage
+        }
     }
 
     function receiveScope(scope) {
@@ -109,10 +126,24 @@ Item {
             page.completedActions = completed
             if (actions["input"] && actions["input"]["success"] === true) inputCheck.checked = false
             if (actions["firewall"] && actions["firewall"]["success"] === true) firewallCheck.checked = false
+            if (actions["kms_bridge"] && actions["kms_bridge"]["success"] === true) kmsBridgeCheck.checked = false
             let status = backend.getSystemSetupStatus()
-            page.logoutRequired = status["logout_required"] === true
-        page.inputReady = status["input_ready"] === true
-        page.inputStateMessage = status["input_message"] || "Input has not been configured."
+            page.inputLogoutRequired = status["logout_required"] === true
+            page.inputReady = status["input_ready"] === true
+            page.inputStateMessage = status["input_message"] || "Input has not been configured."
+            page.isFlatpak = status["is_flatpak"] === true
+            page.kmsBridgeReady = status["kms_bridge_ready"] === true
+            page.kmsBridgeLogoutRequired = page.isFlatpak && status["kms_bridge_code"] === "logout_required"
+            page.kmsBridgeMessage = status["kms_bridge_message"] || page.kmsBridgeMessage
+            let kmsBridgeUnverified = actions["kms_bridge"] && actions["kms_bridge"]["success"] === true
+                && !page.kmsBridgeReady && !page.kmsBridgeLogoutRequired
+            if (kmsBridgeUnverified) {
+                delete completed["kms_bridge"]
+                page.completedActions = completed
+                page.statusSucceeded = false
+                page.statusFailed = true
+                kmsBridgeCheck.checked = true
+            }
             if (actions["firewall"] && actions["firewall"]["success"] === true) {
                 if (status["firewall_scope_checking"]) {
                     page.waitingForScope = page.statusSucceeded
@@ -122,7 +153,7 @@ Item {
                     firewallCheck.checked = true
                 }
             }
-            if (actions["input"] && actions["input"]["success"] === true && status["input_ready"] !== true && !page.logoutRequired) {
+            if (actions["input"] && actions["input"]["success"] === true && !page.inputReady && !page.inputLogoutRequired) {
                 page.statusSucceeded = false
                 page.waitingForScope = false
                 inputCheck.checked = true
@@ -130,8 +161,14 @@ Item {
             page.statusMessage = result["message"] || "System setup failed."
             if (Object.keys(actions).length) {
                 let outcomes = []
-                for (let name in actions)
-                    outcomes.push(name === "input" && actions[name]["success"] ? page.inputStateMessage : actions[name]["message"])
+                for (let name in actions) {
+                    if (name === "kms_bridge" && (kmsBridgeUnverified || page.kmsBridgeLogoutRequired))
+                        outcomes.push(page.kmsBridgeMessage)
+                    else if (name === "input" && actions[name]["success"])
+                        outcomes.push(page.inputStateMessage)
+                    else
+                        outcomes.push(actions[name]["message"])
+                }
                 page.statusMessage = outcomes.join("\n")
             }
             if (completed["input"]) completed["input"] = page.inputStateMessage
@@ -140,10 +177,10 @@ Item {
                 if (page.statusMessage.indexOf(completed[name]) === -1) summaries.push(completed[name])
             }
             if (summaries.length) page.statusMessage = summaries.join("\n") + "\n" + page.statusMessage
-            if (page.logoutRequired && page.statusMessage.indexOf("Log out") === -1)
+            if (page.inputLogoutRequired && page.statusMessage.indexOf(page.inputStateMessage) === -1)
                 page.statusMessage += "\nLog out and back in to enable input in this session."
-            if (actions["input"] && actions["input"]["success"] === true && status["input_ready"] !== true && !page.logoutRequired)
-                page.statusMessage += "\n" + (status["input_message"] || "Input is not ready in this session.")
+            if (page.kmsBridgeLogoutRequired && page.statusMessage.indexOf(page.kmsBridgeMessage) === -1)
+                page.statusMessage += "\n" + page.kmsBridgeMessage
         }
     }
 
@@ -217,7 +254,7 @@ Item {
 
                 Text {
                     text: page.inputStateMessage
-                    font.bold: page.inputReady || page.logoutRequired
+                    font.bold: page.inputReady || page.inputLogoutRequired
                     color: theme.cardTextMuted
                     font.pixelSize: 11
                     wrapMode: Text.WordWrap
@@ -278,6 +315,26 @@ Item {
                         page.scopeLoaded = false
                         backend.refreshFirewallScope()
                     }
+                }
+
+                CustomCheckBox {
+                    id: kmsBridgeCheck
+                    objectName: "kmsBridgeCheck"
+                    visible: page.isFlatpak
+                    checked: false
+                    text: page.kmsBridgeReady ? "Reinstall KMS capture bridge (optional)" : "Enable KMS capture bridge (optional)"
+                    Layout.fillWidth: true
+                }
+
+                Text {
+                    visible: page.isFlatpak
+                    text: page.kmsBridgeMessage || "Installs the small host KMS helper so zero-copy KMS capture works inside Flatpak."
+                    font.bold: page.kmsBridgeReady
+                    color: theme.cardTextMuted
+                    font.pixelSize: 11
+                    wrapMode: Text.WordWrap
+                    Layout.fillWidth: true
+                    leftPadding: 24
                 }
             }
         }
@@ -352,15 +409,18 @@ Item {
                 visible: !page.statusSucceeded
                 text: page.applying || page.helperBusy ? "Applying setup…" : page.waitingForScope ? "Verifying setup…" : "Authorize and finish setup"
                 enabled: setupAvailable && !helperBusy && !applying && !page.waitingForScope &&
-                         (inputCheck.checked || firewallCheck.checked) &&
+                         (inputCheck.checked || firewallCheck.checked || (page.isFlatpak && kmsBridgeCheck.checked)) &&
                          (!firewallCheck.checked || typeof backend.refreshFirewallScope !== "function" ||
                           (page.scopeLoaded && page.firewallScope["available"] === true &&
                            (!page.firewallScope["running"] || page.selectedZones.length > 0)))
                 onClicked: {
                     applying = true
-                    if (typeof backend.startScopedSystemSetup === "function")
-                        backend.startScopedSystemSetup(inputCheck.checked, firewallCheck.checked, page.selectedZones)
-                    else backend.startSystemSetup(inputCheck.checked, firewallCheck.checked)
+                    if (typeof backend.startScopedSystemSetup === "function") {
+                        if (page.isFlatpak)
+                            backend.startScopedSystemSetup(inputCheck.checked, firewallCheck.checked, page.selectedZones, kmsBridgeCheck.checked)
+                        else
+                            backend.startScopedSystemSetup(inputCheck.checked, firewallCheck.checked, page.selectedZones)
+                    } else backend.startSystemSetup(inputCheck.checked, firewallCheck.checked)
                 }
             }
             CustomButton {

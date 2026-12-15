@@ -1,8 +1,7 @@
 diff --git a/src/platform/linux/pipewire.cpp b/src/platform/linux/pipewire.cpp
-index 3d0db2a..063c766 100644
 --- a/src/platform/linux/pipewire.cpp
 +++ b/src/platform/linux/pipewire.cpp
-@@ -48,6 +48,15 @@ namespace {
+@@ -51,6 +51,15 @@ namespace {
    constexpr int MAX_PARAMS = 200;
    constexpr int MAX_DMABUF_FORMATS = 200;
    constexpr int MAX_DMABUF_MODIFIERS = 200;
@@ -18,7 +17,8 @@ index 3d0db2a..063c766 100644
  }  // namespace
  
  using namespace std::literals;
-@@ -324,6 +333,6 @@ namespace pipewire {
+@@ -366,7 +375,7 @@ namespace pipewire {
+         // optional build feature (or on a hybrid system), negotiate CPU memory
          // so the selected encoder receives an actual data pointer.
          const bool use_dmabuf = n_dmabuf_infos > 0 &&
 -                                (mem_type == platf::mem_type_e::vaapi ||
@@ -26,7 +26,7 @@ index 3d0db2a..063c766 100644
                                   mem_type == platf::mem_type_e::vulkan
  #ifdef SUNSHINE_BUILD_CUDA
                                   || (mem_type == platf::mem_type_e::cuda && display_is_nvidia)
-@@ -1045,7 +1054,7 @@ namespace pipewire {
+@@ -1326,7 +1335,7 @@ namespace pipewire {
      std::unique_ptr<platf::avcodec_encode_device_t> make_avcodec_encode_device(platf::pix_fmt_e pix_fmt) override {
  #ifdef SUNSHINE_BUILD_VAAPI
        if (mem_type == platf::mem_type_e::vaapi) {

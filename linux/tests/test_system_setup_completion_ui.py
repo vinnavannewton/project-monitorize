@@ -179,6 +179,40 @@ assert root.findChild(QObject,'systemSetupAuthorizeButton').property('enabled')
         result=subprocess.run([sys.executable,'-c',program],env=env,capture_output=True,text=True,timeout=20)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
+    def test_flatpak_bridge_retries_failed_verification_and_accepts_pending_logout(self):
+        program = PROGRAM.split("page.setProperty('applying',True)")[0]
+        program = program.replace(
+            "def getSystemSetupStatus(self):return dict(available=True,input_ready=False,input_configured=True,logout_required=True,input_message='Log out and back in to enable input.')",
+            "def getSystemSetupStatus(self):return self.status",
+        )
+        program = program.replace(
+            "backend=Backend()",
+            "backend=Backend();backend.status=dict(available=True,is_flatpak=True,kms_bridge_ready=False)",
+        )
+        program += """
+bridge = root.findChild(QObject,'kmsBridgeCheck')
+outcome = dict(success=True,actions={'kms_bridge':dict(success=True,message='Installed')})
+backend.status.update(kms_bridge_code='missing_capability',kms_bridge_message='Bridge verification failed')
+page.setProperty('applying',True)
+backend.systemSetupFinished.emit(outcome)
+app.processEvents()
+assert not page.property('statusSucceeded')
+assert page.property('statusFailed')
+assert bridge.property('checked')
+assert 'Bridge verification failed' in page.property('statusMessage')
+backend.status.update(kms_bridge_code='logout_required',kms_bridge_message='Log out to enable KMS capture')
+page.setProperty('applying',True)
+backend.systemSetupFinished.emit(outcome)
+app.processEvents()
+assert page.property('statusSucceeded')
+assert page.property('logoutRequired')
+assert not bridge.property('checked')
+assert 'Log out to enable KMS capture' in page.property('statusMessage')
+"""
+        env = dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
+        result = subprocess.run([sys.executable, '-c', program], env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_reopened_page_waits_for_live_helper_and_recovers_its_result(self):
         program = PROGRAM.split("page.setProperty('applying',True)")[0]
         program = program.replace(

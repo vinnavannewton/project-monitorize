@@ -1,11 +1,14 @@
 """XDG autostart support for the Monitorize desktop app."""
 
+import configparser
 from pathlib import Path
 import os
 
 from monitorize.platform.utils import LINUX_DIR
 
 APP_ID = "monitorize"
+FLATPAK_APP_ID = "com.vinnavan.monitorize"
+FLATPAK_INFO = Path("/.flatpak-info")
 DESKTOP_FILE = f"{APP_ID}.desktop"
 START_IN_TRAY_ARG = "--start-in-tray"
 TRAY_AGENT_ARG = "--tray-agent"
@@ -21,6 +24,9 @@ def _xdg_data_home():
 
 
 def autostart_path():
+    if FLATPAK_INFO.is_file():
+        host_config = Path(os.environ.get("HOST_XDG_CONFIG_HOME") or Path.home() / ".config")
+        return host_config / "autostart" / f"{FLATPAK_APP_ID}.desktop"
     return _xdg_config_home() / "autostart" / DESKTOP_FILE
 
 
@@ -54,6 +60,27 @@ def _fallback_entry():
         "StartupWMClass=monitorize",
         "X-GNOME-Autostart-enabled=true",
         f"Path={LINUX_DIR}",
+        "",
+    ))
+
+
+def _flatpak_entry():
+    info = configparser.ConfigParser(interpolation=None)
+    info.read(FLATPAK_INFO, encoding="utf-8")
+    branch = info.get("Instance", "branch", fallback="")
+    arch = info.get("Instance", "arch", fallback="")
+    if not branch or not arch:
+        raise ValueError("The current Flatpak branch or architecture could not be identified.")
+    return "\n".join((
+        "[Desktop Entry]",
+        "Type=Application",
+        "Name=Monitorize Flatpak",
+        f"Exec=/usr/bin/flatpak run --arch={arch} --branch={branch} {FLATPAK_APP_ID} {TRAY_AGENT_ARG}",
+        "TryExec=/usr/bin/flatpak",
+        f"Icon={FLATPAK_APP_ID}",
+        "Terminal=false",
+        "StartupNotify=false",
+        "X-GNOME-Autostart-enabled=true",
         "",
     ))
 
@@ -122,12 +149,15 @@ def _autostart_content(source):
 
 
 def enable():
-    source_path = installed_desktop_path()
-    if source_path.exists():
-        source = source_path.read_text(encoding="utf-8")
-        content = _autostart_content(source)
+    if FLATPAK_INFO.is_file():
+        content = _flatpak_entry()
     else:
-        content = _fallback_entry()
+        source_path = installed_desktop_path()
+        if source_path.exists():
+            source = source_path.read_text(encoding="utf-8")
+            content = _autostart_content(source)
+        else:
+            content = _fallback_entry()
 
     path = autostart_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -148,6 +178,6 @@ def set_enabled(enabled):
             enable()
         else:
             disable()
-    except OSError as exc:
+    except (OSError, ValueError, configparser.Error) as exc:
         return f"Could not update startup setting: {exc}"
     return ""

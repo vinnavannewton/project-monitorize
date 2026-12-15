@@ -10,12 +10,14 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
+import subprocess
 import time
 
 PROTOCOL = 2
 RECEIPTS = Path('/var/lib/monitorize/setup')
-ACTIONS = frozenset(('input', 'firewall', 'vkms'))
+ACTIONS = frozenset(('input', 'firewall', 'vkms', 'kms_bridge'))
 REQUEST_ID = re.compile(r'[0-9a-f]{32}')
 LIMIT = 65536
 
@@ -31,8 +33,54 @@ def process_identity():
             'boot': Path('/proc/sys/kernel/random/boot_id').read_text().strip()}
 
 
-def process_alive(identity, *, owners=(0,)):
+def _process_alive_flatpak(identity, *, owners=(0,)):
+    """Inspect a host process identity from inside Flatpak's isolated PID namespace."""
+    spawn = shutil.which('flatpak-spawn')
+    if not spawn:
+        return None
+    script = (
+        "import errno, os, sys\n"
+        "from pathlib import Path\n"
+        "pid = int(sys.argv[1])\n"
+        "start = int(sys.argv[2])\n"
+        "boot = sys.argv[3]\n"
+        "owners = {int(tok) for tok in sys.argv[4:] if tok.isdigit()}\n"
+        "try:\n"
+        "    if boot != Path('/proc/sys/kernel/random/boot_id').read_text().strip():\n"
+        "        sys.exit(1)\n"
+        "    fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()\n"
+        "    if fields[0] in ('Z', 'X', 'x'):\n"
+        "        sys.exit(1)\n"
+        "    if int(fields[19]) != start:\n"
+        "        sys.exit(1)\n"
+        "    sys.exit(0 if Path(f'/proc/{pid}').stat().st_uid in owners else 1)\n"
+        "except (FileNotFoundError, ProcessLookupError):\n"
+        "    sys.exit(1)\n"
+        "except OSError as exc:\n"
+        "    if exc.errno in (errno.EACCES, errno.EPERM):\n"
+        "        sys.exit(2)\n"
+        "    sys.exit(2)\n"
+    )
+    try:
+        result = subprocess.run(
+            [spawn, '--host', '--directory=/', 'python3', '-I', '-c', script,
+             str(identity['pid']), str(identity['start']), str(identity['boot']),
+             *(str(owner) for owner in owners)],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode == 0:
+        return True
+    if result.returncode == 1:
+        return False
+    return None
+
+
+def process_alive(identity, *, owners=(0,), host=True):
     """Return True/False for proven live/dead, None when inspection is denied."""
+    if host and os.path.isfile('/.flatpak-info'):
+        return _process_alive_flatpak(identity, owners=owners)
     try:
         if identity['boot'] != Path('/proc/sys/kernel/random/boot_id').read_text().strip():
             return False
@@ -90,7 +138,68 @@ def validate_receipt(value, uid):
     return value
 
 
+def _read_host_receipt_flatpak(uid, *, directory=RECEIPTS, owner_uid=0):
+    """Read and validate the host receipt file via flatpak-spawn when inside Flatpak."""
+    spawn = shutil.which('flatpak-spawn')
+    if not spawn:
+        return None
+    script = (
+        "import errno, os, stat, sys\n"
+        "from pathlib import Path\n"
+        "path = Path(sys.argv[1])\n"
+        "owner = int(sys.argv[2])\n"
+        "limit = int(sys.argv[3])\n"
+        "try:\n"
+        "    for parent in path.parents:\n"
+        "        info = parent.lstat()\n"
+        "        if not stat.S_ISDIR(info.st_mode) or info.st_uid not in (0, owner) or info.st_mode & 0o022:\n"
+        "            sys.exit(3)\n"
+        "    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)\n"
+        "except FileNotFoundError:\n"
+        "    sys.exit(2)\n"
+        "except OSError as exc:\n"
+        "    if exc.errno in (errno.ELOOP, errno.EISDIR, errno.ENOTDIR):\n"
+        "        sys.exit(4)\n"
+        "    sys.exit(6)\n"
+        "try:\n"
+        "    info = os.fstat(fd)\n"
+        "    if (not stat.S_ISREG(info.st_mode) or info.st_uid != owner\n"
+        "            or info.st_nlink != 1 or info.st_mode & 0o022 or info.st_size > limit):\n"
+        "        os.close(fd)\n"
+        "        sys.exit(4)\n"
+        "    with os.fdopen(fd, 'rb') as stream:\n"
+        "        data = stream.read(limit + 1)\n"
+        "except OSError:\n"
+        "    sys.exit(6)\n"
+        "if len(data) > limit:\n"
+        "    sys.exit(5)\n"
+        "sys.stdout.buffer.write(data)\n"
+    )
+    path = directory / (str(uid) + '.json')
+    try:
+        result = subprocess.run(
+            [spawn, '--host', '--directory=/', 'python3', '-I', '-c', script,
+             str(path), str(owner_uid), str(LIMIT)],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode == 2:
+        return None
+    if result.returncode == 3:
+        raise ValueError('Unsafe system setup receipt directory.')
+    if result.returncode == 4:
+        raise ValueError('Unsafe system setup receipt.')
+    if result.returncode == 5:
+        raise ValueError('System setup receipt exceeds its size limit.')
+    if result.returncode != 0 or not result.stdout:
+        return None
+    return validate_receipt(json.loads(result.stdout), uid)
+
+
 def read_receipt(uid, *, directory=RECEIPTS, owner_uid=0):
+    if directory == RECEIPTS and os.path.isfile('/.flatpak-info'):
+        return _read_host_receipt_flatpak(uid, directory=directory, owner_uid=owner_uid)
     path = directory / (str(uid) + '.json')
     try:
         for parent in path.parents:

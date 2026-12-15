@@ -111,7 +111,7 @@ Rectangle {
         if (backend.applyingConfiguration || !pendingConfigurationPage) return
         configurationNavigationError = ""
         if (save) {
-            if (!backend.saveConfigurationForLater()) return
+            if (!backend.applyConfiguration()) return
         } else {
             // Old controls must not publish stale edits as they lose focus or close.
             stack.currentItem.loading = true
@@ -200,7 +200,7 @@ Rectangle {
                 id: navigationMessage
                 width: parent.width
                 Text {
-                    text: "Saving keeps your current stream running. The changes will take effect when you next start or restart streaming."
+                    text: "Saving will restart the session to apply your changes. Any connected stream will disconnect."
                     color: theme.textPrimary
                     wrapMode: Text.WordWrap
                     Layout.fillWidth: true

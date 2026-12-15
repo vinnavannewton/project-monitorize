@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.vinnavan.monitorize</id>
+  <name>Monitorize</name>
+  <summary>Use other devices as displays for your Linux desktop</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <developer id="com.vinnavan">
+    <name>Monitorize contributors</name>
+  </developer>
+  <description>
+    <p>Extend or mirror your Linux desktop to a Moonlight client over your network. Monitorize uses Sunshine to stream your desktop and supports saved display presets.</p>
+  </description>
+  <launchable type="desktop-id">com.vinnavan.monitorize.desktop</launchable>
+  <url type="homepage">https://github.com/vinnavannewton/project-monitorize</url>
+  <url type="bugtracker">https://github.com/vinnavannewton/project-monitorize/issues</url>
+  <releases>
+    <release version="0.42" date="2026-12-08"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

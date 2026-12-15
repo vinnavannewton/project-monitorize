@@ -8,7 +8,7 @@ import select
 import subprocess
 
 from monitorize.platform import firewall_scope, system_setup
-from monitorize.platform.polkit_agent import agent_missing
+from monitorize.platform.polkit_agent import agent_missing, run_authorized
 from monitorize.platform.remote_login_host import _constant, _read
 
 
@@ -25,11 +25,11 @@ def _failure(message, **details):
     return {'success': False, 'message': message, **details}
 
 
-def _host_only():
-    if Path('/.flatpak-info').is_file():
-        return _failure('Run this administrator action with Monitorize installed on the host. The Flatpak cannot access the host setup helpers.')
+def _host_only(*, flatpak_allowed=False):
     if os.getuid() == 0:
         return _failure('Run Monitorize as the account that will stream and authorize the administrator action when prompted.')
+    if not flatpak_allowed and system_setup._is_flatpak():
+        return _failure('Run this administrator action with native Monitorize installed on the host.')
     return None
 
 
@@ -90,15 +90,29 @@ def _setup_arguments(command, error):
     return command[command.index(str(system_setup.HELPER)) + 1:], None
 
 
+def _run_flatpak_setup(command, error):
+    if error:
+        return error
+    request_id = command[command.index('--request-id') + 1] if '--request-id' in command else None
+    try:
+        result = run_authorized(command, text=True, capture_output=True, check=False)
+    except KeyboardInterrupt:
+        return _failure('Setup was interrupted. Refresh setup status before retrying.', outcome_unknown=True)
+    except OSError as exc:
+        return _failure(f'Could not start the administrator setup helper: {exc}')
+    return system_setup.parse_system_setup_result(result.returncode, result.stdout, result.stderr, request_id)
+
+
 def setup_status():
     from monitorize.platform.sunshine_service import get_sunshine_kms_setup_status
     from monitorize.platform.vkms_management import verify
 
-    blocked = _host_only()
+    flatpak = system_setup._is_flatpak()
+    blocked = _host_only(flatpak_allowed=True)
     status = system_setup.get_system_setup_status()
     if blocked:
         status.update(available=False, message=blocked['message'])
-    else:
+    elif not flatpak:
         try:
             trusted = _constant(_installed_setup(), 'FIRST_RUN_SETUP_PROTOCOL') == 2
         except (OSError, ValueError, SyntaxError):
@@ -107,17 +121,18 @@ def setup_status():
             status.update(available=False, message='Install the matching trusted Monitorize host setup helper first.')
     return {**status, 'firewall': firewall_scope.discover(),
             'kms': get_sunshine_kms_setup_status(), 'vkms': verify(),
-            'terminal_authorization': not blocked and _terminal_protocol()}
+            'terminal_authorization': not blocked and not flatpak and _terminal_protocol()}
 
 
 def apply_setup(*, input_access=False, firewall=False, firewall_zones=None,
                 vkms=False, kms_binary=None):
-    blocked = _host_only()
+    flatpak = system_setup._is_flatpak()
+    blocked = _host_only(flatpak_allowed=not vkms)
     if blocked:
         return blocked
     if firewall_zones is not None and not firewall:
         return _failure('Select firewall setup before supplying firewall zones.')
-    selected = input_access or firewall or vkms
+    selected = input_access or firewall or vkms or (flatpak and kms_binary)
     if not selected and not kms_binary:
         return _failure('Choose input, firewall, VKMS or KMS setup.')
 
@@ -131,18 +146,23 @@ def apply_setup(*, input_access=False, firewall=False, firewall_zones=None,
             zones = firewall_scope.choose_zones(scope, firewall_zones) if scope else None
         except (RuntimeError, ValueError) as exc:
             return _failure(str(exc))
-        arguments, error = _setup_arguments(*system_setup.system_setup_command(
+        command, error = system_setup.system_setup_command(
             input_access, firewall, vkms, firewall_zones=zones,
             firewall_context=scope['fingerprint'] if scope else None,
-        ))
-        if error:
-            return error
-        request_id = arguments[arguments.index('--request-id') + 1]
-        response = _run_installed(system_setup.HELPER, arguments, request_id=request_id)
+            enable_kms_bridge=bool(flatpak and kms_binary),
+        )
+        if flatpak:
+            response = _run_flatpak_setup(command, error)
+        else:
+            arguments, error = _setup_arguments(command, error)
+            if error:
+                return error
+            request_id = arguments[arguments.index('--request-id') + 1]
+            response = _run_installed(system_setup.HELPER, arguments, request_id=request_id)
         actions.update(response.get('actions', {}))
         if not response.get('success'):
             return response
-    if kms_binary:
+    if kms_binary and not flatpak:
         if kms_binary is True:
             from monitorize.platform.sunshine_service import find_sunshine_command
             command = find_sunshine_command()
@@ -313,9 +333,15 @@ def apply_boot(action, *, seconds=None):
 
 
 def recover_setup(action):
-    blocked = _host_only()
+    blocked = _host_only(flatpak_allowed=action == 'network')
     if blocked:
         return blocked
+    if action == 'network' and system_setup._is_flatpak():
+        try:
+            return system_setup.recover_networkmanager()
+        except KeyboardInterrupt:
+            return _failure('NetworkManager recovery was interrupted. Refresh network status before retrying.',
+                            outcome_unknown=True)
     if action == 'repair-boot':
         from monitorize.platform.remote_login_repair import repair_remote_login
         return repair_remote_login(terminal=True)
@@ -369,7 +395,7 @@ def _terminal_agent():
 def boot_wifi_status():
     from monitorize.platform.networkmanager_boot_wifi import WifiOperations
 
-    blocked = _host_only()
+    blocked = _host_only(flatpak_allowed=True)
     if blocked:
         return blocked
     return WifiOperations().discover()
@@ -378,16 +404,19 @@ def boot_wifi_status():
 def apply_boot_wifi(uuid, version, password):
     from monitorize.platform.networkmanager_boot_wifi import WifiOperations
 
-    blocked = _host_only()
+    blocked = _host_only(flatpak_allowed=True)
     if blocked:
         return blocked
     try:
-        with _terminal_agent():
+        if system_setup._is_flatpak():
             result = WifiOperations().configure(uuid, version, password)
+        else:
+            with _terminal_agent():
+                result = WifiOperations().configure(uuid, version, password)
     except KeyboardInterrupt:
         return _failure('Wi-Fi setup was interrupted. Refresh profile status before retrying.', outcome_unknown=True)
     except (OSError, RuntimeError):
         return _failure('Terminal authentication is unavailable. Install Polkit and connect with an SSH TTY (ssh -t).')
-    if result.get('code') == 'authorization':
+    if result.get('code') == 'authorization' and not system_setup._is_flatpak():
         result['message'] = 'NetworkManager authorization was denied or cancelled in the terminal.'
     return result

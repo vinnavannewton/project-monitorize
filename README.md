@@ -177,6 +177,25 @@ Requires [Monitorize VKMS](https://github.com/vinnavannewton/monitorize-vkms).
 - [openSUSE Tumbleweed](https://github.com/vinnavannewton/project-monitorize/wiki/openSUSE-Tumbleweed-installation)
 - [NixOS / Nix(Unmaintained)](https://github.com/vinnavannewton/project-monitorize/wiki/Nix-installation)
 
+### Flatpak
+
+The Flatpak includes Monitorize and its Sunshine engine. Download the `.flatpak`
+bundle from a successful [Flatpak workflow run](https://github.com/vinnavannewton/project-monitorize/actions/workflows/flatpak.yml)
+or build it from a recursive checkout with `packaging/flatpak/build.sh`.
+Install the bundle before launching Monitorize.
+
+```sh
+flatpak install --user ./monitorize-0.42-x86_64.flatpak
+flatpak run com.vinnavan.monitorize
+```
+
+Use Monitorize's System Setup screen for controller input, firewall access and
+the optional host KMS capture bridge. Desktop-native virtual displays use the
+compositor. If you choose VKMS, install
+[monitorize-vkms](https://github.com/vinnavannewton/monitorize-vkms) separately
+on the host. Streaming from the login screen requires the native Monitorize
+package to provide the systemd, display manager and Sunshine host components.
+
 ## Contributing
 
 Want to contribute? See the [Contributing guide](https://github.com/vinnavannewton/project-monitorize/wiki/Contributing).

@@ -24,6 +24,7 @@ from PyQt6.QtWidgets import (
 
 from monitorize.config import app_log
 from monitorize.desktop.backend import MonitorizeBackend
+from monitorize.desktop.flatpak_runtime import InstanceLock, desktop_file_name, flatpak_runtime_directory
 from monitorize.platform.display_controller import DisplayController
 from monitorize.platform.process_utils import kill_patterns
 from monitorize.platform.utils import ASSETS_DIR, LINUX_DIR, QML_DIR, detect_desktop_environment
@@ -309,9 +310,14 @@ def _handle_instance_command(server, window):
         read()
 
 
+def _instance_server_name():
+    directory = flatpak_runtime_directory()
+    return str(directory / INSTANCE_SERVER) if directory is not None else INSTANCE_SERVER
+
+
 def _forward_to_instance(command, *, timeout=2000):
     socket = QLocalSocket()
-    socket.connectToServer(INSTANCE_SERVER)
+    socket.connectToServer(_instance_server_name())
     if not socket.waitForConnected(timeout):
         return False
     socket.write(command)
@@ -321,10 +327,15 @@ def _forward_to_instance(command, *, timeout=2000):
 
 
 def _claim_instance(app, command):
-    directory = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.RuntimeLocation)
-    os.makedirs(directory, exist_ok=True)
-    lock = QLockFile(os.path.join(directory, "monitorize-app.lock"))
-    lock.setStaleLockTime(0)
+    directory = flatpak_runtime_directory()
+    if directory is not None:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = InstanceLock(directory / "monitorize-app.lock")
+    else:
+        runtime = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.RuntimeLocation)
+        os.makedirs(runtime, exist_ok=True)
+        lock = QLockFile(os.path.join(runtime, "monitorize-app.lock"))
+        lock.setStaleLockTime(0)
     if not lock.tryLock(0):
         if _forward_to_instance(command):
             app_log.write("APP", "Existing instance activated.")
@@ -337,7 +348,8 @@ def _claim_instance(app, command):
         app_log.write("APP", "Existing instance activated.")
         return None, None
     probe = QLocalSocket()
-    probe.connectToServer(INSTANCE_SERVER)
+    server_name = _instance_server_name()
+    probe.connectToServer(server_name)
     if not probe.waitForConnected(500) and probe.error() not in (
         QLocalSocket.LocalSocketError.ServerNotFoundError,
         QLocalSocket.LocalSocketError.ConnectionRefusedError,
@@ -349,10 +361,10 @@ def _claim_instance(app, command):
         probe.write(command);probe.waitForBytesWritten(500)
         lock.unlock()
         return None, None
-    QLocalServer.removeServer(INSTANCE_SERVER)
+    QLocalServer.removeServer(server_name)
     server = QLocalServer(app)
     server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
-    if not server.listen(INSTANCE_SERVER):
+    if not server.listen(server_name):
         lock.unlock()
         app_log.write("APP", "Failed to create single-instance server.")
         return None, None
@@ -379,7 +391,7 @@ def main():
     app_log.write("APP", f"Application starting. Log file: {log_path}")
     app = QApplication(sys.argv)
     app.setApplicationName("Monitorize")
-    app.setDesktopFileName("monitorize")
+    app.setDesktopFileName(desktop_file_name())
     server, instance_lock = _claim_instance(app, _instance_command(start_in_tray, preset_index))
     if server is None:return
     from monitorize.desktop.host_control import claim_desktop, serve

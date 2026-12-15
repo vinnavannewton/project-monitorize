@@ -86,7 +86,7 @@ let
     env = previousAttrs.env // {
       BUILD_VERSION = finalAttrs.version;
       BRANCH = "monitorize";
-      COMMIT = "3401e1d4efce853cb4fe2efee5a1b0f002a1b73f";
+      COMMIT = "6d4b505fdf23cc299eb09081e8c636e6bf0f77c1";
     };
   });
 in

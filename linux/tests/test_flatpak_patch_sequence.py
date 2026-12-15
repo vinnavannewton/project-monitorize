@@ -17,7 +17,15 @@ class FlatpakPatchSequenceTests(unittest.TestCase):
         section = section.split("  - name: monitorize", 1)[0]
         revision = re.search(r"commit: ([0-9a-f]{40})", section).group(1)
         patches = re.findall(r"path: (.+\.patch)", section)
-        self.assertIn("sunshine-flatpak-strict-selection.patch", patches)
+        self.assertIn("../../packaging/sunshine-strict-selection.patch", patches)
+        self.assertIn("sunshine-flatpak-vaapi.patch", patches)
+        self.assertIn("sunshine-flatpak-session-reuse.patch", patches)
+
+        build_commit = re.search(r"(?m)^\s+COMMIT: ([0-9a-f]{40})$", manifest).group(1)
+        checkout_commit = subprocess.check_output(["git", "-C", str(SUNSHINE), "rev-parse", "HEAD"], text=True).strip()
+        self.assertEqual(revision, build_commit)
+        self.assertEqual(revision, checkout_commit)
+
         with tempfile.TemporaryDirectory() as directory:
             archive = subprocess.run(
                 ["git", "-C", str(SUNSHINE), "archive", revision],
@@ -27,8 +35,6 @@ class FlatpakPatchSequenceTests(unittest.TestCase):
             archive_path.write_bytes(archive.stdout)
             with tarfile.open(archive_path) as source:
                 source.extractall(directory, filter="data")
-            original = (Path(directory) / "src/rtsp.cpp").read_text()
-            self.assertNotIn("MONITORIZE_STRICT_CODEC_REJECTED", original)
             for patch in patches:
                 result = subprocess.run(
                     ["patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i",
@@ -37,30 +43,14 @@ class FlatpakPatchSequenceTests(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, f"{patch}: {result.stdout}{result.stderr}")
             rtsp = (Path(directory) / "src/rtsp.cpp").read_text()
-            native_dir = Path(directory) / "native"
-            (native_dir / "src").mkdir(parents=True)
-            for name in ("rtsp.cpp", "nvhttp.cpp"):
-                source = subprocess.run(
-                    ["git", "-C", str(SUNSHINE), "show", f"HEAD:src/{name}"],
-                    check=True, capture_output=True,
-                )
-                (native_dir / "src" / name).write_bytes(source.stdout)
-            result = subprocess.run(
-                ["patch", "--batch", "--forward", "--fuzz=0", "-p1", "-i",
-                 str(ROOT / "packaging/sunshine-strict-selection.patch")],
-                cwd=native_dir, capture_output=True, text=True,
-            )
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            native = (native_dir / "src/rtsp.cpp").read_text()
-            # Both patched revisions must enforce the same codec rejection.
-            def policy(text):
-                start = text.index("    const bool force_h264")
-                end = text.index("    if (config.monitor.videoFormat == 1", start)
-                return text[start:end]
-            self.assertEqual(policy(rtsp), policy(native))
+            self.assertIn("MONITORIZE_STRICT_CODEC_REJECTED", rtsp)
             nvhttp = (Path(directory) / "src/nvhttp.cpp").read_text()
             self.assertIn("force_non_h264 ? 0 : SCM_H264", nvhttp)
             self.assertIn("!force_non_h264 && video::last_encoder_probe_supported_yuv444_for_codec[0]", nvhttp)
+            pipewire = (Path(directory) / "src/platform/linux/pipewire.cpp").read_text()
+            self.assertIn("FLATPAK_VAAPI_USE_DMABUF = false", pipewire)
+            portalgrab = (Path(directory) / "src/platform/linux/portalgrab.cpp").read_text()
+            self.assertIn("class persistent_portal_session_t", portalgrab)
 
 
 if __name__ == "__main__":
