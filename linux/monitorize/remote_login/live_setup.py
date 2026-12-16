@@ -12,6 +12,7 @@ import stat
 import sys
 
 from .root_files import RootFiles
+from .settings import PROFILE_VARIANTS, require_profile_owner
 from monitorize.platform.remote_login_identity import IdentitySetupError
 
 LIVE_ENROLLMENT_PROTOCOL = 1
@@ -59,6 +60,9 @@ class SetupReceipt:
         for flag in ('maintenance_required','maintenance_started'):
             if type(value['system'].get(flag,False)) is not bool:
                 raise ValueError('Unsafe setup maintenance state.')
+        variant = value.get('profile_variant', 'native')
+        if not isinstance(variant, str) or variant not in PROFILE_VARIANTS:
+            raise ValueError('Unsafe setup profile variant.')
         names={'monitorize-vkms-boot-display.service','monitorize-remote-login.service',
                'monitorize-login-capture.service','monitorize-remote-login-probe.service',
                *(f'monitorize-remote-login-{p}@{self.uid}.service' for p in ('boot','desktop'))}
@@ -129,8 +133,12 @@ class LiveEnrollment:
     def enable(self,uid):
         self.uid=uid;backend=self.backend
         backend.preflight(uid);session=backend.context(uid);self.session=session
+        variant=backend.profile_variant
         self.receipt=SetupReceipt(uid,root=self.root,owner_uid=self.owner_uid)
         previous=self.receipt.load()
+        if (previous and previous['stage'] not in ('complete','rolled_back')
+                and previous.get('profile_variant', 'native') != variant):
+            raise PermissionError('Remote-login setup is pending for another Monitorize profile. Resume it from that installation.')
         if backend.existing(uid,session):
             if previous and previous['stage'] not in ('complete','rolled_back'):
                 self.value=previous
@@ -149,7 +157,7 @@ class LiveEnrollment:
             self.value=previous
         else:
             system=backend.snapshot(uid,session)
-            self.value=dict(schema_version=1,uid=uid,boot_id=backend.boot_id,session=session,
+            self.value=dict(schema_version=1,uid=uid,boot_id=backend.boot_id,session=session,profile_variant=variant,
                 generation=(system.get('lease') or {}).get('generation') or secrets.token_hex(16),
                 stage='preparing',files={},system=system)
             self.save()
@@ -180,13 +188,17 @@ class LiveEnrollment:
     def stage(self,name):self.value['stage']=name;self.save()
     def result(self):
         return dict(success=True,configured=True,activated=False,uid=self.uid,session=self.session,activation_state='waiting_for_controller',
-                    reboot_required=False,message='Remote login is configured; starting the desktop listener.')
+                    profile_variant=self.backend.profile_variant,reboot_required=False,
+                    message='Remote login is configured; starting the desktop listener.')
 
 
 class InstalledBackend:
-    def __init__(self):
+    profile_variant = 'native'
+
+    def __init__(self, *, profile_variant='native'):
         from .enrollment import Commands
         self.commands=Commands()
+        self.profile_variant=profile_variant
         self.boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip()
 
     def preflight(self,uid):
@@ -204,7 +216,8 @@ class InstalledBackend:
         from .settings import SETTINGS,read_settings
         if SETTINGS.exists():
             settings=read_settings()
-            if settings.uid!=uid or settings.manager!=self.manager['manager']:
+            require_profile_owner(settings, uid, self.profile_variant)
+            if settings.manager!=self.manager['manager']:
                 raise PermissionError('Enrollment account or display manager changed.')
             if (self.manager.get('display_server') == 'x11'
                     and getattr(settings, 'create_login_virtual_display', False)):
@@ -306,7 +319,7 @@ class InstalledBackend:
         _no_engines()
         masks=journal.value['system']['masks']
         if masks:self.commands.run(['/usr/bin/systemctl','unmask','--runtime',*masks])
-        enable(uid,files=TransactionFiles(journal),commands=self.commands)
+        enable(uid,files=TransactionFiles(journal),commands=self.commands,profile_variant=self.profile_variant)
 
     def reserve(self,uid,session,generation):
         return self.host.reserve_desktop_installed(uid,session,generation=generation)
@@ -373,8 +386,8 @@ class InstalledBackend:
                     if was_active:self.commands.run(['/usr/bin/systemctl','start',name])
 
 
-def enable_live(uid):
-    return LiveEnrollment(InstalledBackend()).enable(uid)
+def enable_live(uid, *, profile_variant='native'):
+    return LiveEnrollment(InstalledBackend(profile_variant=profile_variant)).enable(uid)
 
 
 def complete_for_session(uid,session):
@@ -390,7 +403,7 @@ def complete_for_session(uid,session):
         value=receipt.load()
         if (value is None or value['stage'] not in ('starting','waiting_for_controller')
                 or value['session']!=session or value['boot_id']!=boot):return
-        backend=InstalledBackend();backend.preflight(uid)
+        backend=InstalledBackend(profile_variant=value.get('profile_variant','native'));backend.preflight(uid)
         if backend.context(uid)!=session:return
         current=backend.host.boot_output_status(backend.helper.STATE_DIRECTORY)
         if (current is None or current['generation']!=value['generation'] or current['uid']!=uid

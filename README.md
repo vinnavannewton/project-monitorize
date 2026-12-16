@@ -193,8 +193,8 @@ Use Monitorize's System Setup screen for controller input, firewall access and
 the optional host KMS capture bridge. Desktop-native virtual displays use the
 compositor. If you choose VKMS, install
 [monitorize-vkms](https://github.com/vinnavannewton/monitorize-vkms) separately
-on the host. Streaming from the login screen requires the native Monitorize
-package to provide the systemd, display manager and Sunshine host components.
+on the host. Streaming from the login screen uses separate
+[Remote Login host support](packaging/remote-login/README.md#flatpak-host-support).
 
 To remove the optional KMS bridge, stop streaming and run
 `flatpak run com.vinnavan.monitorize setup --remove-kms-bridge` before uninstalling.

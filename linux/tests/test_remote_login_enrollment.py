@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock,patch
 from monitorize.remote_login.enrollment import configure_next_boot,configure_disabled,NEW_UNITS,OLD_UNITS
 from monitorize.remote_login.root_files import RootFiles
 
@@ -119,3 +121,87 @@ class RetryIdentityTests(unittest.TestCase):
                 discard_unmodified_identity(uid, files=files)
                 self.assertEqual(destination.exists(), changed)
                 self.assertTrue((source / 'sunshine_state.json').exists())
+
+
+class SwitchProfileTests(unittest.TestCase):
+    def setUp(self):
+        from monitorize.remote_login.settings import profile_path
+        from monitorize.platform.remote_login_identity import identity_paths
+
+        temporary=tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root=Path(temporary.name)
+        self.files=RootFiles(self.root,os.getuid())
+        self.uid=os.getuid() or 1000
+        self.backend=Mock()
+        self.backend.state.return_value=(None,False)
+        self.profile=profile_path(self.root/'account','flatpak')
+        self.profile.mkdir(parents=True)
+        self.write_owned(self.profile/'sunshine.conf',b'sunshine_name = PC\n')
+        self.identity=identity_paths(self.root/'managed')
+        self.identity.directory.mkdir(mode=0o700,parents=True)
+        self.identity.lock.parent.chmod(0o700)
+        if os.geteuid()==0:
+            for path in (self.profile,self.identity.directory,self.identity.lock.parent):
+                os.chown(path,self.uid,-1)
+        self.paired={'root': {'uniqueid':'shared-host','named_devices':[{'uuid':'existing-client'}]}}
+        self.write_owned(self.identity.state,json.dumps(self.paired).encode())
+        self.write_owned(self.identity.cert,b'cert')
+        self.write_owned(self.identity.key,b'key')
+        self.settings=SimpleNamespace(uid=self.uid,enabled=False,home=str(self.root/'account'),
+                                     profile_variant='native',directory=self.identity.lock.parent)
+        self.relative='etc/monitorize/remote-login.json'
+        self.files.write(self.relative,json.dumps({'uid': self.uid,'enabled':False,'profile_variant':'native'}),0o640)
+
+    def write_owned(self,path,data):
+        path.write_bytes(data)
+        path.chmod(0o600)
+        if os.geteuid()==0:
+            os.chown(path,self.uid,-1)
+
+    def switch(self,uid=None):
+        from monitorize.remote_login.enrollment import switch_profile
+        with patch('monitorize.remote_login.enrollment.read_settings',return_value=self.settings), \
+             patch('monitorize.remote_login.enrollment._no_engines'):
+            return switch_profile(self.uid if uid is None else uid,'flatpak',files=self.files,backend=self.backend)
+
+    def test_switch_updates_only_the_disabled_profile_record(self):
+        before=self.identity.state.read_bytes()
+        result=self.switch()
+        self.assertEqual(result['profile_variant'],'flatpak')
+        values=json.loads(self.files._path(self.relative).read_text())
+        self.assertEqual(values,{'uid':self.uid,'enabled':False,'profile_variant':'flatpak','profile':str(self.profile)})
+        self.assertEqual(self.files._path(self.relative).stat().st_mode&0o777,0o640)
+        self.assertEqual(self.identity.state.read_bytes(),before)
+        self.assertEqual(list(self.profile.iterdir()),[self.profile/'sunshine.conf'])
+
+    def test_switch_refuses_other_account_enabled_enrollment_and_protected_display(self):
+        with self.assertRaisesRegex(PermissionError,'enrolled account'):
+            self.switch(self.uid+1)
+        self.settings.enabled=True
+        with self.assertRaisesRegex(RuntimeError,'Disable Remote Login'):
+            self.switch()
+        self.settings.enabled=False
+        self.backend.state.return_value=(None,True)
+        with self.assertRaisesRegex(RuntimeError,'Release'):
+            self.switch()
+        self.backend.require_stopped.assert_not_called()
+
+    def test_switch_refuses_a_conflicting_existing_pairing(self):
+        state=self.profile/'sunshine_state.json'
+        paired={'root': {'uniqueid':'different-host','named_devices':[{'uuid':'other-client'}]}}
+        self.write_owned(state,json.dumps(paired).encode())
+        before=self.files._path(self.relative).read_bytes()
+        with self.assertRaisesRegex(ValueError,'different Moonlight pairing'):
+            self.switch()
+        self.assertEqual(self.files._path(self.relative).read_bytes(),before)
+        self.assertEqual(json.loads(state.read_text()),paired)
+
+    def test_switch_accepts_existing_pairings_that_the_shared_identity_covers(self):
+        self.write_owned(self.profile/'sunshine_state.json',json.dumps(self.paired).encode())
+        (self.profile/'credentials').mkdir()
+        if os.geteuid()==0:
+            os.chown(self.profile/'credentials',self.uid,-1)
+        self.write_owned(self.profile/'credentials/cacert.pem',b'cert')
+        self.write_owned(self.profile/'credentials/cakey.pem',b'key')
+        self.assertTrue(self.switch()['success'])

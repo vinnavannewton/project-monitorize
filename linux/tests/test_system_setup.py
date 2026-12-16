@@ -89,6 +89,28 @@ class SystemSetupTest(unittest.TestCase):
         self.assertIn('different compatibility checks',result['message'])
         self.assertIn('Repair remote login',result['message'])
 
+    def test_flatpak_readiness_uses_installed_profile_and_controller_protocols(self):
+        from monitorize.remote_login import setup_status
+        from monitorize.platform.remote_login_host import _constant
+
+        sources = {
+            setup_status.HELPER: ROOT / 'packaging/common/monitorize-system-setup',
+            setup_status.ENTRY: ROOT / 'packaging/remote-login/entry.py',
+        }
+        ready = dict(available=True, reason='ready', protocols={}, message='Ready')
+        capability = dict(supported=True, manager='plasmalogin.service', compositor='kwin',
+                          validated=True, message='Supported')
+        with patch('monitorize.platform.remote_login_host.host_readiness', return_value=ready), \
+             patch('monitorize.remote_login.display_managers.manager_capabilities', return_value=capability), \
+             patch.object(Path, 'read_bytes', return_value=b'matching'), \
+             patch.object(setup_status, 'enrollment', return_value={'enabled': False}), \
+             patch.object(setup_status, '_installed_protocol',
+                          side_effect=lambda path, key: _constant(sources[path].read_text(), key)):
+            status = setup_status.status()
+        self.assertTrue(status['available'])
+        self.assertTrue(status['live_available'])
+        self.assertTrue(status['flatpak_profile_supported'])
+
     def test_polkit_dismissal_is_explicitly_cancelled(self):
         result=system_setup.parse_system_setup_result(126,'','')
         self.assertFalse(result['success']);self.assertTrue(result['cancelled'])

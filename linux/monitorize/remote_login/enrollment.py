@@ -155,12 +155,17 @@ def restore_linger(uid,*,commands):
     files.write(record,json.dumps(dict(uid=uid,changed=False,active=False)),0o600)
 
 
-def enable(uid, *, files=None, commands=None):
+def enable(uid, *, files=None, commands=None, profile_variant='native'):
     if type(uid) is not int or uid<=0:raise RuntimeError('Select a non-root account.')
+    from .settings import profile_path, require_profile_owner
+    account=pwd.getpwuid(uid)
+    profile=profile_path(account.pw_dir, profile_variant)
+    existing=read_settings() if SETTINGS.exists() else None
+    if existing is not None:
+        require_profile_owner(existing, uid, profile_variant)
     from monitorize.platform.remote_login_host import host_readiness
     host=host_readiness()
     if not host['available']:raise RuntimeError(host['message'])
-    account=pwd.getpwuid(uid)
     from .display_managers import require_manager
     manager=require_manager()
     for path in (ENGINE,ASSETS,APPS,Path('/usr/lib/systemd/system/monitorize-vkms-boot-display.service')):require_installed(path)
@@ -177,7 +182,6 @@ def enable(uid, *, files=None, commands=None):
     from .capability import exact_kms_engine
     if not exact_kms_engine(ENGINE):raise RuntimeError('Install Monitorize Sunshine with the exact KMS output protocol first.')
     _no_engines();groups=_groups();commands=commands or Commands()
-    profile=Path(account.pw_dir)/'.config/monitorize/sunshine-1'
     # Read all profile prerequisites before publishing a retained identity.
     source={}
     try:
@@ -188,8 +192,6 @@ def enable(uid, *, files=None, commands=None):
     for line in config.splitlines():
         if '=' in line and not line.lstrip().startswith('#'):
             key,value=line.split('=',1);source[key.strip()]=value.strip()
-    existing=read_settings() if SETTINGS.exists() else None
-    if existing is not None and existing.uid!=uid:raise RuntimeError('Remote login is enrolled for another account.')
     if (manager.get('display_server') == 'x11'
             and getattr(existing, 'create_login_virtual_display', False)):
         raise ValueError('Turn off Create virtual display at login before enabling X11 greeter remote login.')
@@ -212,7 +214,8 @@ def enable(uid, *, files=None, commands=None):
         if info.st_uid not in (0,uid) or info.st_mode & 0o077:raise RuntimeError('Unsafe identity runtime ownership.')
         os.chown(path,uid,account.pw_gid)
     values=dict(schema_version=1,enabled=True,uid=uid,gid=account.pw_gid,username=account.pw_name,
-                home=account.pw_dir,profile=str(profile),manager=manager['manager'],encoder='software',adapter='')
+                home=account.pw_dir,profile=str(profile),profile_variant=profile_variant,
+                manager=manager['manager'],encoder='software',adapter='')
     if existing is not None:values.update(encoder=existing.encoder,adapter=existing.adapter,
         create_login_virtual_display=getattr(existing,'create_login_virtual_display',False),
         display_idle_timeout_seconds=getattr(existing,'display_idle_timeout_seconds',20))
@@ -228,7 +231,8 @@ def enable(uid, *, files=None, commands=None):
             except Exception:pass
         raise
     restore_linger(uid,commands=commands)  # Clean up only changes owned by the retired experiment.
-    return dict(success=True,reboot_required=True,message='Configured for next boot. Enable the desktop controller, then reboot. Existing probe is disabled; no services were started.')
+    return dict(success=True,profile_variant=profile_variant,reboot_required=True,
+                message='Configured for next boot. Enable the desktop controller, then reboot. Existing probe is disabled; no services were started.')
 
 
 def disable(uid):
@@ -251,6 +255,47 @@ def disable(uid):
                      else 'Boot startup could not be fully disabled: ')+str(error))
     return dict(success=True,configured=False,reboot_required=False,
         message='Boot startup disabled. Normal streaming is available now. Pairing and Wi-Fi settings are retained.')
+
+
+def switch_profile(uid, variant, *, files=None, backend=None):
+    """Retarget disabled enrollment while preserving its single shared identity."""
+    from .live_setup import SetupReceipt
+    from .package_lifecycle import InstalledBackend, PackageLifecycle, unit_names
+    from .settings import profile_path
+    from monitorize.platform.remote_login_identity import verify_profile_pairing
+
+    settings=read_settings()
+    if settings.uid != uid:
+        raise PermissionError('Only the enrolled account can switch Remote Login profiles.')
+    if settings.enabled:
+        raise RuntimeError('Disable Remote Login and complete its cleanup before switching profiles.')
+    profile=profile_path(settings.home, variant)
+    files=files or RootFiles()
+    backend=backend or InstalledBackend()
+    receipt=SetupReceipt(uid,root=files.base,owner_uid=files.owner_uid).load()
+    lifecycle=PackageLifecycle(backend,root=files.base,owner_uid=files.owner_uid)
+    if lifecycle.load() is not None or (receipt and receipt['stage'] not in ('rolled_back','complete')):
+        raise RuntimeError('Complete the pending Remote Login recovery before switching profiles.')
+    _, protected=backend.state()
+    if protected:
+        raise RuntimeError('Release the existing Remote Login display reservation before switching profiles.')
+    backend.require_stopped(unit_names(uid))
+    managed=identity_paths(settings.directory)
+    with acquire_identity_lock(managed,uid=uid):
+        _no_engines()
+        verify_profile_pairing(profile,managed,uid)
+        relative=str(SETTINGS).lstrip('/')
+        previous=files._read(files._path(relative))
+        if previous is None:
+            raise RuntimeError('The Remote Login enrollment disappeared. Refresh before retrying.')
+        values=json.loads(previous[0])
+        if (values.get('uid') != uid or values.get('enabled') is not False
+                or values.get('profile_variant', 'native') != settings.profile_variant):
+            raise PermissionError('Remote Login ownership changed. Refresh before retrying.')
+        values.update(profile=str(profile),profile_variant=variant)
+        files.write(relative,json.dumps(values),previous[1])
+    return dict(success=True,configured=False,reboot_required=False,profile_variant=variant,
+                message='Remote Login is associated with this Monitorize profile. Existing pairing is retained.')
 
 
 def recover_maintenance(uid):
@@ -442,7 +487,12 @@ def main(action, seconds=None):
     from .live_setup import enable_live,setup_lock
     try:
         with setup_lock():
-            result={'enable':enable,'enable-live':enable_live,'disable':disable,'recover':recover_maintenance,'recover-host':recover_host,'restart-host':lambda uid:recover_host(uid,restart_only=True),'recover-disable':disable,'remove':remove_reserved,'fallback':desktop_fallback,
+            result={'enable':enable,'enable-live':enable_live,
+                'enable-flatpak':lambda uid:enable(uid,profile_variant='flatpak'),
+                'enable-live-flatpak':lambda uid:enable_live(uid,profile_variant='flatpak'),
+                'switch-profile-flatpak':lambda uid:switch_profile(uid,'flatpak'),
+                'switch-profile-native':lambda uid:switch_profile(uid,'native'),
+                'disable':disable,'recover':recover_maintenance,'recover-host':recover_host,'restart-host':lambda uid:recover_host(uid,restart_only=True),'recover-disable':disable,'remove':remove_reserved,'fallback':desktop_fallback,
                 'login-virtual-on':lambda uid:configure_login_virtual_display(uid,True),
                 'login-virtual-off':lambda uid:configure_login_virtual_display(uid,False),
                 'primary-on':lambda uid:configure_login_primary_display(uid,True),

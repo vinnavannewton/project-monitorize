@@ -1,0 +1,105 @@
+"""Fixed host-side Remote Login status, setup and user controller calls."""
+
+import configparser
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+
+INFO = Path('/.flatpak-info')
+APP_ID = 'com.vinnavan.monitorize'
+ENTRY = '/usr/libexec/monitorize/remote-login/entry.py'
+HELPER = '/usr/libexec/monitorize/monitorize-system-setup'
+INSTALL_MESSAGE = (
+    'Install the Monitorize Remote Login host support to use login-screen streaming from Flatpak. '
+    'Install monitorize-vkms separately when required.'
+)
+
+
+def in_flatpak():
+    return INFO.is_file()
+
+
+def host_command():
+    spawn = shutil.which('flatpak-spawn')
+    if not spawn:
+        raise RuntimeError('Flatpak cannot access its host Remote Login support.')
+    return [spawn, '--host', '--directory=/']
+
+
+def _invoke(action, *args, payload=None, timeout=15):
+    try:
+        command = host_command()
+        host_config = os.environ.get('HOST_XDG_CONFIG_HOME', '')
+        if action == 'setup-controller' and Path(host_config).is_absolute():
+            command.append(f'--env=XDG_CONFIG_HOME={host_config}')
+        result = subprocess.run(
+            [*command, '/usr/bin/python3', '-I', ENTRY, action, *args],
+            input='' if payload is None else json.dumps(payload),
+            capture_output=True, text=True, timeout=timeout, check=False,
+        )
+        data = json.loads(result.stdout)
+        if not isinstance(data, dict) or (result.returncode and data.get('success') is not False):
+            raise ValueError('Invalid Remote Login host response.')
+        return data
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return {'success': False, 'message': INSTALL_MESSAGE}
+
+
+def setup_status():
+    status = _invoke('setup-status', timeout=6)
+    defaults = dict(available=False, live_available=False, live_message=INSTALL_MESSAGE, enabled=False,
+                    create_login_virtual_display=False, display_idle_timeout_seconds=20,
+                    login_display_policy_available=False, reason='host_support_missing', protocols={},
+                    supported=False, manager='', compositor='', validated=False,
+                    existing_login_display_only=False, recovery_available=False,
+                    maintenance_pending=False, terminal_authorization=False,
+                    message=INSTALL_MESSAGE)
+    return {**defaults, **status}
+
+
+def enrollment():
+    return _invoke('setup-enrollment', timeout=4)
+
+
+def controller_request(action, payload=None):
+    metadata = configparser.ConfigParser(interpolation=None)
+    try:
+        metadata.read(INFO, encoding='utf-8')
+        if metadata.get('Application', 'name') != APP_ID:
+            raise ValueError()
+        arch, branch = (metadata.get('Instance', key) for key in ('arch', 'branch'))
+    except (OSError, ValueError, configparser.Error):
+        return {'success': False, 'message': 'The current Monitorize Flatpak deployment could not be identified.'}
+    return _invoke('setup-controller', action, arch, branch, payload=payload, timeout=90)
+
+
+def authorized_command(action, *arguments, terminal=False):
+    if terminal:
+        return [*host_command(), '/usr/bin/pkexec', ENTRY, '--terminal', '--remote-login', action, *arguments]
+    return [*host_command(), '/usr/bin/pkexec', '--disable-internal-agent',
+            HELPER, '--remote-login', action, *arguments]
+
+
+def run_terminal_authorized(action, *arguments):
+    """Use the invoking terminal when present, or the desktop Polkit agent."""
+    from monitorize.platform.polkit_agent import run_authorized
+
+    try:
+        terminal = open('/dev/tty', 'r+b', buffering=0)
+    except OSError:
+        return run_authorized(authorized_command(action, *arguments, terminal=True),
+                              capture_output=True, text=True, check=False)
+    with terminal:
+        attributes = None
+        try:
+            import termios
+
+            attributes = termios.tcgetattr(terminal.fileno())
+            command = [*host_command(), '--watch-bus', '/usr/bin/python3', '-I', ENTRY,
+                       'setup-terminal', action, *arguments]
+            return subprocess.run(command, stdin=terminal, capture_output=True, text=True, check=False)
+        finally:
+            if attributes is not None:
+                termios.tcsetattr(terminal.fileno(), termios.TCSADRAIN, attributes)

@@ -46,7 +46,7 @@ def _parser():
     _json_option(boot)
     boot.add_argument('action', choices=(
         'status', 'enable', 'enable-next-boot', 'disable', 'start', 'stop',
-        'login-virtual-on', 'login-virtual-off', 'timeout', 'recover', 'recover-disable',
+        'login-virtual-on', 'login-virtual-off', 'timeout', 'recover', 'recover-disable', 'switch-profile',
     ))
     boot.add_argument('--seconds', type=int, help='display idle timeout in seconds')
 
@@ -81,19 +81,34 @@ def _parser():
 
 def _boot_context():
     """Read service ownership without a graphical session or admin authorization."""
+    from monitorize.platform import flatpak_remote_login
     from monitorize.remote_login.settings import SETTINGS, read_settings
+    if flatpak_remote_login.in_flatpak():
+        status = flatpak_remote_login.enrollment()
+        return status if status.get('enabled') is True else None
     if not SETTINGS.exists():
         return None
     try:
         settings = read_settings()
     except ValueError:
         return None
-    if not settings.enabled or settings.uid != os.getuid():
+    if (not settings.enabled or settings.uid != os.getuid()
+            or getattr(settings, 'profile_variant', 'native') != 'native'):
         return None
     return settings
 
 
 def _boot_rpc(method, *args):
+    from monitorize.platform import flatpak_remote_login
+
+    variant = 'flatpak' if flatpak_remote_login.in_flatpak() else 'native'
+
+    def verified(result):
+        if (not isinstance(result, dict) or result.get('uid') != os.getuid()
+                or result.get('profile_variant', 'native') != variant):
+            raise RuntimeError('Remote Login belongs to another Monitorize account or installation.')
+        return result
+
     try:
         import dbus
         from dbus.mainloop import NULL_MAIN_LOOP
@@ -108,23 +123,22 @@ def _boot_rpc(method, *args):
             if bus.get_unix_user(owner) != 0:
                 raise RuntimeError('The remote-login service is not running under its trusted system account.')
             proxy = bus.get_object(owner, PATH, introspect=False)
+            if method != 'GetStatus':
+                status = proxy.get_dbus_method('GetStatus', INTERFACE)
+                verified(json.loads(str(status(timeout=5))))
             call = proxy.get_dbus_method(method, INTERFACE)
             result = json.loads(str(call(*args, timeout=10)))
         finally:
             bus.close()
     except dbus.DBusException as exc:
         raise RuntimeError('Remote-login control is unavailable. Check monitorize boot status and the installed host service.') from exc
-    if not isinstance(result, dict) or result.get('uid') != os.getuid():
-        raise RuntimeError('The running remote-login service does not match this account.')
-    return result
+    return verified(result)
 
 
 def _boot_runtime(action):
     from monitorize.platform.sunshine_ports import get_sunshine_port
     from monitorize.platform.utils import get_local_ip
 
-    if Path('/.flatpak-info').is_file():
-        raise RuntimeError('Run login-screen hosting commands with Monitorize installed on the host.')
     if not _boot_context():
         raise RuntimeError('Enable remote login for this account with monitorize boot enable.')
     if action == 'status':
@@ -173,9 +187,13 @@ def _control(action, *, restart=False):
             boot = _active_boot_status()
         except RuntimeError as boot_error:
             from monitorize.desktop.controller_launcher import require_local_graphical_session
+            from monitorize.platform.flatpak_remote_login import host_command, in_flatpak
 
             try:
-                require_local_graphical_session()
+                if in_flatpak():
+                    require_local_graphical_session(host=host_command())
+                else:
+                    require_local_graphical_session()
             except RuntimeError:
                 raise boot_error from None
             result = request(action, restart=restart)

@@ -17,15 +17,23 @@ import tempfile
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'linux'))
-from monitorize.remote_login.capability import exact_kms_engine
+from monitorize.remote_login.capability import engine_launch_error, exact_kms_engine
 from monitorize.platform.remote_login_host import REQUIRED_PROTOCOLS, _constant, compatible_host_version
 
 
-def prepare(destination,binary,assets,*,vkms_source=None,announce=True):
+def prepare(destination,binary,assets,*,vkms_source=None,for_flatpak=False,announce=True):
     if os.geteuid()==0:raise ValueError('Stage as your normal user, without sudo.')
     destination=Path(destination).absolute();binary=Path(binary).resolve(strict=True);assets=Path(assets).resolve(strict=True)
     if not exact_kms_engine(binary):raise ValueError('Select the built Monitorize engine with exact KMS output support.')
     if not (assets/'web').is_dir():raise ValueError('Select Sunshine assets containing web/.')
+    if for_flatpak:
+        if vkms_source is not None:
+            raise ValueError('Install monitorize-vkms separately when staging Flatpak Remote Login host support.')
+        if not (assets/'web/index.html').is_file():
+            raise ValueError('Select the complete native Sunshine web assets.')
+        error = engine_launch_error(binary)
+        if error:
+            raise ValueError(error)
     host=None
     host_version=None
     if vkms_source is not None:
@@ -103,6 +111,8 @@ def prepare(destination,binary,assets,*,vkms_source=None,announce=True):
             units.insert(0,'monitorize-remote-login.service')
         print(shlex.join(['sudo','systemctl','stop',*units]))
         print(shlex.join(['sudo','/usr/bin/python3','-I',str(ROOT/'scripts/install-remote-login-assets.py'),'--stage',str(destination)]))
+        if for_flatpak:
+            print('After installing host support, open Monitorize with: flatpak run com.vinnavan.monitorize')
     return destination
 
 
@@ -112,8 +122,9 @@ if __name__=='__main__':
     parser.add_argument('--sunshine',default=str(ROOT/'external/sunshine/build/sunshine'))
     parser.add_argument('--assets',default=str(ROOT/'external/sunshine/build/assets'))
     parser.add_argument('--vkms-source',help='Include host Python support only; never rebuilds/replaces the kernel module.')
+    parser.add_argument('--for-flatpak',action='store_true',help='Check a native engine for the Flatpak Remote Login host installation.')
     args=parser.parse_args()
     # prepare() owns creation and cleanup; a random name avoids reusing an old bundle.
     output=args.output or str(Path(tempfile.gettempdir())/('monitorize-remote-login-'+secrets.token_hex(8)))
-    try:prepare(output,args.sunshine,args.assets,vkms_source=args.vkms_source)
+    try:prepare(output,args.sunshine,args.assets,vkms_source=args.vkms_source,for_flatpak=args.for_flatpak)
     except (ValueError,OSError) as error:parser.exit(1,str(error)+'\n')

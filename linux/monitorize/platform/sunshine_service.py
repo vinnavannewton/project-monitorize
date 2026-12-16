@@ -843,19 +843,36 @@ def get_sunshine_pipewire_node(instance: int = 1) -> int | None:
 
 
 def _enrolled_manual_identity(instance):
-    if instance != 1 or os.path.isfile("/.flatpak-info"):
+    if instance != 1:
         return None
+    from monitorize.platform import flatpak_remote_login
+    from monitorize.platform.remote_login_identity import identity_paths
+    if flatpak_remote_login.in_flatpak():
+        status = flatpak_remote_login.enrollment()
+        directory = Path('/var/lib/monitorize/remote-login') / str(os.getuid())
+        if status.get('success') is False and directory.exists():
+            raise RuntimeError("Could not verify ownership of the managed Sunshine identity. Check Remote Login status.")
+        if status.get('profile_variant') != 'flatpak':
+            if status.get('enrollment_enabled'):
+                raise RuntimeError("Remote Login is using the native Monitorize installation.")
+            return None
+        if status.get('enabled') and not status.get('desktop_fallback_allowed'):
+            raise RuntimeError("Remote login owns instance 1. Use the Session page to start or stop it.")
+        return identity_paths(directory)
     from monitorize.remote_login.settings import SETTINGS, read_settings
     if not SETTINGS.exists():
         return None
     settings = read_settings()
     if settings.uid != os.getuid():
         return None
+    if getattr(settings, 'profile_variant', 'native') != 'native':
+        if settings.enabled:
+            raise RuntimeError("Remote Login is using the Monitorize Flatpak.")
+        return None
     if settings.enabled:
         from monitorize.platform.remote_login_identity import desktop_fallback_allowed
         if not desktop_fallback_allowed(settings):
             raise RuntimeError("Remote login owns instance 1. Use the Session page to start or stop it.")
-    from monitorize.platform.remote_login_identity import identity_paths
     # Disabling boot access does not resurrect the pre-enrollment pairing copy.
     return identity_paths(settings.directory)
 

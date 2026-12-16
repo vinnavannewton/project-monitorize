@@ -223,6 +223,12 @@ class InstalledBackend:
         if not allow_disconnect:
             self.wait_for_pause(uid)
         self.run('stop', *names)
+        self.require_stopped(names)
+        for name in names:
+            if self.properties(name).get('LoadState') != 'masked':
+                raise RuntimeError(name+' could not be inhibited')
+
+    def require_stopped(self, names):
         for name in names:
             values = self.properties(name)
             if values.get('ActiveState') not in ('inactive', 'failed'):
@@ -234,8 +240,6 @@ class InstalledBackend:
                 events = Path('/sys/fs/cgroup')/group.lstrip('/')/'cgroup.events'
                 if events.exists() and any(line.split() == ['populated', '1'] for line in events.read_text().splitlines()):
                     raise RuntimeError(name+' still has running processes')
-            if self.properties(name).get('LoadState') != 'masked':
-                raise RuntimeError(name+' could not be inhibited')
 
     def host(self):
         from .daemon import require_installed

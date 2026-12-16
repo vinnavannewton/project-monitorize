@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 from unittest.mock import patch
 from monitorize.desktop.remote_login_runtime import Participant
@@ -6,7 +7,7 @@ from monitorize.desktop.remote_login_runtime import Participant
 
 class Interface:
     def __init__(self):self.state='waiting_for_desktop';self.calls=[]
-    def GetStatus(self,**kwargs):return json.dumps({'state':self.state,'capture_ready':self.state=='desktop_available'})
+    def GetStatus(self,**kwargs):return json.dumps({'uid': os.getuid(), 'state':self.state,'capture_ready':self.state=='desktop_available'})
     def AcquireDesktop(self,**kwargs):self.calls.append('acquire');return json.dumps({'granted':True,'generation':'a'*32})
     def PrepareDesktop(self,token,descriptor,**kwargs):
         self.calls.append(('prepare',json.loads(descriptor)));self.state='desktop_starting';return self.GetStatus()
@@ -16,6 +17,16 @@ class Interface:
 
 
 class ParticipantTests(unittest.TestCase):
+    def test_flatpak_rejects_native_profile_before_acquiring_its_listener(self):
+        interface = Interface()
+        participant = Participant(factory=lambda: interface)
+        participant.interface = interface
+        participant.factory = None
+        with patch('monitorize.platform.flatpak_remote_login.in_flatpak', return_value=True):
+            result = participant.poll()
+        self.assertNotEqual(result.get('state'), 'desktop_starting')
+        self.assertEqual(interface.calls, [])
+
     def test_stale_source_engine_is_reported_before_ownership_or_prepare(self):
         interface=Interface()
         participant=Participant(factory=lambda:interface,output_finder=lambda:'Virtual-4')

@@ -5,7 +5,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
-from monitorize.remote_login.settings import read_settings, validate_descriptor
+from monitorize.remote_login.settings import profile_path, read_settings, require_profile_owner, validate_descriptor
 
 
 class SettingsTests(unittest.TestCase):
@@ -32,6 +32,30 @@ class SettingsTests(unittest.TestCase):
         settings=self.load()
         self.assertEqual(settings.directory,Path('/var/lib/monitorize/remote-login/1000'))
         self.assertEqual(settings.runtime,Path('/run/monitorize-remote-login/1000'))
+
+    def test_legacy_enrollment_defaults_to_native_and_preserves_pairing_directory(self):
+        legacy=self.load()
+        self.assertEqual(legacy.profile_variant, 'native')
+        self.values.update(profile_variant='flatpak', profile=str(profile_path(self.account.pw_dir, 'flatpak')))
+        flatpak=self.load()
+        self.assertEqual(flatpak.profile_variant, 'flatpak')
+        self.assertEqual(flatpak.directory, legacy.directory)
+        self.assertEqual(flatpak.runtime, legacy.runtime)
+
+    def test_explicit_profile_rejects_other_accounts_and_paths(self):
+        self.values['profile_variant']='flatpak'
+        with self.assertRaises(ValueError):self.load()
+        self.values['profile']=str(profile_path('/home/other', 'flatpak'))
+        with self.assertRaises(ValueError):self.load()
+        self.values['profile']=str(profile_path(self.account.pw_dir, 'flatpak'))
+        settings=self.load()
+        require_profile_owner(settings, 1000, 'flatpak')
+        with self.assertRaisesRegex(PermissionError, 'another account'):
+            require_profile_owner(settings, 1001, 'flatpak')
+        with self.assertRaisesRegex(PermissionError, 'enrolled for the flatpak'):
+            require_profile_owner(settings, 1000, 'native')
+        self.values['profile_variant']='custom'
+        with self.assertRaises(ValueError):self.load()
 
     def test_sddm_manager_is_retained(self):
         self.values['manager']='sddm.service'

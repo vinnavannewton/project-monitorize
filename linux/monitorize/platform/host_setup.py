@@ -17,7 +17,7 @@ _TERMINAL_ENTRY = Path('/usr/libexec/monitorize/remote-login/entry.py')
 _POLICY = Path('/usr/share/polkit-1/actions/io.github.vinnavannewton.monitorize.system-setup.policy')
 _BOOT_ACTIONS = {
     'enable', 'enable-next-boot', 'disable', 'recover', 'recover-disable',
-    'login-virtual-on', 'login-virtual-off', 'timeout',
+    'login-virtual-on', 'login-virtual-off', 'timeout', 'switch-profile',
 }
 
 
@@ -202,26 +202,18 @@ def _system_bus():
 
 
 def _remote_runtime():
-    from monitorize.remote_login.dbus_service import INTERFACE, NAME, PATH
+    from monitorize.host_cli import _boot_rpc
 
-    bus = _system_bus()
-    try:
-        owner = bus.get_name_owner(NAME)
-        proxy = bus.get_object(owner, PATH, introspect=False)
-        payload = json.loads(proxy.get_dbus_method('GetStatus', INTERFACE)(timeout=5))
-        if not isinstance(payload, dict) or payload.get('uid') != os.getuid():
-            raise ValueError('Remote login belongs to another local account.')
-        return payload
-    finally:
-        bus.close()
+    return _boot_rpc('GetStatus')
 
 
 def boot_status():
-    blocked = _host_only()
+    blocked = _host_only(flatpak_allowed=True)
     status = system_setup.remote_login_setup_status()
     if blocked:
         status.update(available=False, live_available=False, message=blocked['message'])
-    status['terminal_authorization'] = not blocked and _terminal_protocol()
+    status['terminal_authorization'] = (not blocked and
+        (status.get('terminal_authorization') is True if system_setup._is_flatpak() else _terminal_protocol()))
     if status.get('enabled') and not blocked:
         try:
             status['runtime'] = _remote_runtime()
@@ -231,6 +223,15 @@ def boot_status():
 
 
 def _has_graphical_session():
+    if system_setup._is_flatpak():
+        from monitorize.desktop.controller_launcher import require_local_graphical_session
+        from monitorize.platform.flatpak_remote_login import host_command
+
+        try:
+            require_local_graphical_session(host=host_command())
+        except RuntimeError:
+            return False
+        return True
     from monitorize.remote_login.dbus_service import SystemTransport
     from monitorize.remote_login.logind import LogindSessions
 
@@ -248,7 +249,18 @@ def _boot_request(action, seconds=None):
     options = ['--remote-login', action]
     if seconds is not None:
         options.extend(['--display-idle-timeout', str(seconds)])
-    result = _run_installed(system_setup.HELPER, options, terminal=True)
+    if system_setup._is_flatpak():
+        from monitorize.platform.flatpak_remote_login import run_terminal_authorized
+
+        try:
+            completed = run_terminal_authorized(action, *options[2:])
+            result = system_setup.parse_system_setup_result(completed.returncode, completed.stdout, completed.stderr)
+        except KeyboardInterrupt:
+            return _failure('Setup was interrupted. Refresh boot status before retrying.', outcome_unknown=True)
+        except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+            return _failure(f'Could not start Remote Login authorization: {error}')
+    else:
+        result = _run_installed(system_setup.HELPER, options, terminal=True)
     if result.get('success') and result.get('action') != action:
         return _failure('The setup helper did not confirm the requested startup action. Refresh boot status.',
                         outcome_unknown=True)
@@ -276,7 +288,7 @@ def _prepare_boot_controller():
 
 
 def apply_boot(action, *, seconds=None):
-    blocked = _host_only()
+    blocked = _host_only(flatpak_allowed=True)
     if blocked:
         return blocked
     if action not in _BOOT_ACTIONS:
@@ -289,13 +301,25 @@ def apply_boot(action, *, seconds=None):
             return _failure(str(exc))
     elif seconds is not None:
         return _failure('A timeout value is valid only for the boot timeout action.')
-    if not _terminal_protocol():
+    flatpak = system_setup._is_flatpak()
+    status = system_setup.remote_login_setup_status() if flatpak or action == 'switch-profile' else None
+    if not (status.get('terminal_authorization') if flatpak else _terminal_protocol()):
         return _failure('Install the Monitorize host helper and Polkit policy with terminal setup support.')
+    if action == 'switch-profile':
+        return system_setup.switch_remote_login_profile(terminal=True)
+    if status is None and action not in ('enable', 'enable-next-boot'):
+        from monitorize.remote_login.setup_status import enrollment
+
+        status = enrollment(profile_variant='native')
+    if status and status.get('reason') == 'enrollment_conflict':
+        return _failure(status['message'])
+    if flatpak and action not in ('enable', 'enable-next-boot') and status.get('profile_variant') != 'flatpak':
+        return _failure('Enable Remote Login for this Monitorize Flatpak first.')
 
     enabling = action in ('enable', 'enable-next-boot')
     snapshot = None
     if enabling:
-        status = system_setup.remote_login_setup_status()
+        status = status or system_setup.remote_login_setup_status()
         if not status['available'] or not status['supported']:
             return _failure(status['message'])
         if action == 'enable':
@@ -308,6 +332,8 @@ def apply_boot(action, *, seconds=None):
             action = 'enable-live' if live else 'enable'
         else:
             action = 'enable'
+        if flatpak:
+            action += '-flatpak'
         try:
             snapshot = _prepare_boot_controller()
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
@@ -342,7 +368,7 @@ def apply_boot(action, *, seconds=None):
 
 
 def recover_setup(action):
-    blocked = _host_only(flatpak_allowed=action == 'network')
+    blocked = _host_only(flatpak_allowed=action in ('network', 'boot-controller'))
     if blocked:
         return blocked
     if action == 'network' and system_setup._is_flatpak():
@@ -357,7 +383,10 @@ def recover_setup(action):
     if action == 'boot-controller':
         from monitorize.desktop.remote_login_controller import restore_managed
         try:
-            enabled = system_setup.remote_login_setup_status()['enabled']
+            status = system_setup.remote_login_setup_status()
+            if status.get('reason') == 'enrollment_conflict':
+                return _failure(status['message'])
+            enabled = status['enabled']
             return restore_managed(enabled)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             return _failure(f'Could not restore the managed desktop controller: {exc}')

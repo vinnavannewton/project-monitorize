@@ -49,6 +49,19 @@ jobs:
             build/flatpak/build-dir packaging/flatpak/com.vinnavan.monitorize.yml
       - name: Build and smoke-test the bundle
         run: dbus-run-session -- ./packaging/flatpak/build.sh
+      - name: Verify the exported bundle installs and launches
+        run: |
+          bundles=(dist/flatpak/*.flatpak)
+          if [[ "${#bundles[@]}" -ne 1 || ! -f "${bundles[0]}" ]]; then
+            echo "Expected one Monitorize Flatpak bundle." >&2
+            exit 1
+          fi
+          flatpak install --user --noninteractive --no-deps --bundle "${bundles[0]}"
+          dbus-run-session -- flatpak run --user --command=/usr/bin/sh com.vinnavan.monitorize -ec '
+            cd /app/share/monitorize/flatpak-host-setup
+            sha256sum --check monitorize-kms-bridge.sha256
+            /app/bin/monitorize setup --help | grep -q -- --remove-kms-bridge
+          '
       - name: Upload the installable bundle
         uses: actions/upload-artifact@v4
         with:

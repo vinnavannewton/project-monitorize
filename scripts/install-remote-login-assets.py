@@ -85,7 +85,8 @@ def validate_source_matches(stage,repository=ROOT):
         if not staged.is_file() or staged.is_symlink() or staged.read_bytes()!=source.read_bytes():
             raise ValueError('Staged service code is missing or differs from this checkout: '+str(relative)+
                              '. Prepare a fresh bundle with '+str(repository/'scripts/stage-remote-login.py')+' and install that new stage.')
-    for name,source in (('repair.py',repository/'packaging/remote-login/repair.py'),
+    for name,source in (('entry.py',repository/'packaging/remote-login/entry.py'),
+                        ('repair.py',repository/'packaging/remote-login/repair.py'),
                         ('deploy.py',repository/'scripts/install-remote-login-assets.py')):
         staged=stage/'usr/libexec/monitorize/remote-login'/name
         if not staged.is_file() or staged.is_symlink() or staged.read_bytes()!=source.read_bytes():

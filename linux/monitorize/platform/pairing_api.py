@@ -93,12 +93,20 @@ def resolve_hosts(instances, remote=False, *, external=False):
     for instance in instances:
         try:
             if instance == 1 and remote:
+                from monitorize.platform import flatpak_remote_login
                 from monitorize.remote_login.settings import read_settings
                 from monitorize.platform.remote_login_identity import identity_paths
-                settings = read_settings()
-                if not settings.enabled or settings.uid != os.getuid():
-                    continue
-                cert = identity_paths(settings.directory).cert
+                if flatpak_remote_login.in_flatpak():
+                    if flatpak_remote_login.enrollment().get('enabled') is not True:
+                        continue
+                    directory = Path('/var/lib/monitorize/remote-login') / str(os.getuid())
+                else:
+                    settings = read_settings()
+                    if (not settings.enabled or settings.uid != os.getuid()
+                            or getattr(settings, 'profile_variant', 'native') != 'native'):
+                        continue
+                    directory = settings.directory
+                cert = identity_paths(directory).cert
             else:
                 if not external and not sunshine.is_sunshine_running(instance):
                     continue

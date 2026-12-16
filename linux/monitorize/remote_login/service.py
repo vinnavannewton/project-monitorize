@@ -9,8 +9,9 @@ from .supervisor import Supervisor
 
 
 class HandoffService:
-    def __init__(self,uid,sessions,units,*,journal=None):
+    def __init__(self,uid,sessions,units,*,journal=None,profile_variant='native'):
         self.model=Supervisor(uid);self.sessions=sessions;self.units=units;self.epoch=secrets.token_hex(16)
+        self.profile_variant=profile_variant
         self.journal=journal
         self.boot_error='';self._diagnostic_state=None;self._observation_error=None
         if journal is not None:self.model.stopped_session=journal.load()
@@ -37,7 +38,8 @@ class HandoffService:
                 print('Remote-login state=%s coordinator=%s desktop_listening=%s desktop_capture=%s boot_listening=%s boot_capture=%s operation_error=%s'%diagnostic,flush=True)
                 self._diagnostic_state=diagnostic
             return dict(display_idle_timeout_seconds=getattr(self,'grace_timeout',None) or (self.display_timeout() if hasattr(self,'display_timeout') else 20),desktop_mode_version=1,desktop_options_version=1,desktop_mirror_version=getattr(self,'desktop_mirror_version',0),startup_error=error,state=state,epoch=self.epoch,enabled=self.model.enabled,capture_ready=self.ready or self.boot_ready,
-                        uid=self.model.uid,desktop_owned=bool(self.owner and self.owner_session==self.model.session),
+                        uid=self.model.uid,profile_variant=self.profile_variant,
+                        desktop_owned=bool(self.owner and self.owner_session==self.model.session),
                         session=self.model.session or '',listening=self.listening,
                         boot_paused=self.model.boot_paused,boot_listening=self.boot_listening,
                         output_name=self.output_name() if hasattr(self,'output_name') else '')

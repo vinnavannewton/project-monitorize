@@ -20,6 +20,7 @@ from pathlib import Path
 
 KMS_SETUP_PROTOCOL = 1
 REMOTE_LOGIN_RECOVERY_PROTOCOL = 1
+REMOTE_LOGIN_PROFILE_PROTOCOL = 1
 SYSTEM_RECOVERY_PROTOCOL = 1
 VKMS_MANAGEMENT_PROTOCOL = 1
 FIRST_RUN_SETUP_PROTOCOL = 2
@@ -360,7 +361,9 @@ def main():
     parser.add_argument('--firewall-zone', action='append', help='explicit firewalld network scope')
     parser.add_argument('--firewall-context', help='network snapshot fingerprint shown before authorization')
     parser.add_argument('--unattended-vkms', action='store_true')
-    parser.add_argument('--remote-login', choices=('enable','enable-live','disable','recover','recover-disable','remove','fallback','primary-on','primary-off','login-virtual-on','login-virtual-off','timeout'))
+    parser.add_argument('--remote-login', choices=('enable','enable-live','enable-flatpak','enable-live-flatpak',
+        'switch-profile-flatpak','switch-profile-native',
+        'disable','recover','recover-disable','remove','fallback','primary-on','primary-off','login-virtual-on','login-virtual-off','timeout'))
     parser.add_argument('--display-idle-timeout', type=int, choices=range(1,601), metavar='SECONDS')
     parser.add_argument('--kms-binary')
     parser.add_argument('--kms-device', type=int)

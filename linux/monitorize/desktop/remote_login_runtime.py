@@ -5,6 +5,7 @@ import os
 import re
 from monitorize.config import app_log
 from PyQt6.QtCore import QObject,QTimer,pyqtSignal
+from monitorize.platform import flatpak_remote_login
 from monitorize.platform.login_capture_probe import find_boot_output
 from monitorize.remote_login.settings import SETTINGS,read_settings
 from monitorize.remote_login.dbus_service import NAME,PATH,INTERFACE
@@ -103,7 +104,15 @@ class Participant:
         import dbus
         from dbus.mainloop import NULL_MAIN_LOOP
         self.bus=dbus.SystemBus(private=True,mainloop=NULL_MAIN_LOOP)
-        self.interface=dbus.Interface(self.bus.get_object(NAME,PATH,introspect=False),INTERFACE)
+        try:
+            owner = self.bus.get_name_owner(NAME)
+            if self.bus.get_unix_user(owner) != 0:
+                raise PermissionError('Remote-login service owner was not verified.')
+            self.interface=dbus.Interface(self.bus.get_object(owner,PATH,introspect=False),INTERFACE)
+        except Exception:
+            self.bus.close()
+            self.bus = None
+            raise
 
     def _control_error(self,method,error):
         name = error.get_dbus_name() if hasattr(error,'get_dbus_name') else ''
@@ -117,7 +126,15 @@ class Participant:
     def _call(self,method,*args):
         try:
             self._connect()
+            if self.factory is None and method == 'Start':
+                self._call('GetStatus')
             result=json.loads(getattr(self.interface,method)(*args,timeout=60 if method=='PrepareDesktop' else 5))
+            if self.factory is None and method == 'GetStatus':
+                variant = 'flatpak' if flatpak_remote_login.in_flatpak() else 'native'
+                if (not isinstance(result, dict) or result.get('uid') != os.getuid()
+                        or result.get('profile_variant', 'native') != variant):
+                    self.generation = ''
+                    raise PermissionError('Remote login belongs to another Monitorize installation.')
         except Exception as error:
             name=error.get_dbus_name() if hasattr(error,'get_dbus_name') else ''
             name=name if isinstance(name,str) and re.fullmatch(r'[A-Za-z0-9_.]{1,160}',name) else 'unspecified'
@@ -126,6 +143,12 @@ class Participant:
                 # Do not log args, descriptors, tokens, or arbitrary error text.
                 app_log.write('REMOTE',f'Control {method} failed: {fingerprint[0]}; D-Bus={name}')
                 self._control_failures[method]=fingerprint
+            if self.bus is not None and name in ('org.freedesktop.DBus.Error.ServiceUnknown',
+                                                   'org.freedesktop.DBus.Error.NameHasNoOwner',
+                                                   'org.freedesktop.DBus.Error.Disconnected'):
+                self.bus.close()
+                self.bus = self.interface = None
+                self.generation = ''
             raise
         if method in self._control_failures:
             app_log.write('REMOTE',f'Control {method} recovered.')
@@ -246,7 +269,7 @@ class Participant:
         if display_behavior is not None:self.layout_mode=display_behavior
         if options is not None:self.stream_options=dict(options)
         self.mirror_output=mirror_output
-        if self.factory is None and (error := engine_launch_error()):
+        if self.factory is None and not flatpak_remote_login.in_flatpak() and (error := engine_launch_error()):
             return dict(state='error',capture_ready=False,listening=False,startup_error=error)
         try:
             self._call('Start');self.want_running=True
@@ -280,11 +303,10 @@ class RemoteLoginRuntime(QObject):
     def __init__(self,parent=None,*,participant=None,enabled=None):
         super().__init__(parent)
         if enabled is None:
-            enabled=False
             try:
-                if SETTINGS.exists():
-                    settings=read_settings();enabled=settings.enabled and settings.uid==os.getuid()
-            except ValueError:pass
+                enabled = self._enrolled()
+            except ValueError:
+                enabled = False
         self.enabled=bool(enabled);self.status={'state':'waiting_for_desktop','capture_ready':False}
         self.participant=participant or Participant();self.closed=False;self.busy=False
         self.executor=ThreadPoolExecutor(max_workers=1,thread_name_prefix='monitorize-handoff')
@@ -299,12 +321,18 @@ class RemoteLoginRuntime(QObject):
     def active(self):
         # Enrollment is not proof that a streaming service is running.
         return self.enabled and self.status.get('state') not in ('stopped','disabled','unavailable','error','authentication_error')
+    @staticmethod
+    def _enrolled():
+        if flatpak_remote_login.in_flatpak():
+            return flatpak_remote_login.enrollment().get('enabled') is True
+        if not SETTINGS.exists():
+            return False
+        settings = read_settings()
+        return settings.enabled and settings.uid == os.getuid() and getattr(settings, 'profile_variant', 'native') == 'native'
+
     def refresh_enrollment(self):
         """Refresh configuration without releasing the authenticated participant."""
-        enabled=False
-        if SETTINGS.exists():
-            settings=read_settings();enabled=settings.enabled and settings.uid==os.getuid()
-        self.enabled=bool(enabled)
+        self.enabled = self._enrolled()
         if self.enabled:self.timer.start()
         else:self.timer.stop()
     @property

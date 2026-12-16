@@ -132,10 +132,9 @@ def _openssl(*args, data=None):
         raise IdentitySetupError('Could not prepare the Sunshine TLS identity. Check the system OpenSSL installation and the primary profile.') from error
 
 
-def _prepare_identity(raw, stage):
-    state_name, cert_name, key_name = FILES
+def _identity_state(data):
     try:
-        state = json.loads(raw.get(state_name, b'{}'))
+        state = json.loads(data)
         if not isinstance(state, dict):
             raise ValueError()
         root = state.get('root')
@@ -150,7 +149,13 @@ def _prepare_identity(raw, stage):
             raise ValueError()
     except (ValueError, TypeError) as error:
         raise IdentitySetupError('Sunshine pairing state is invalid. Restore the primary profile from backup and retry.') from error
+    return state
 
+
+def _prepare_identity(raw, stage):
+    state_name, cert_name, key_name = FILES
+    state = _identity_state(raw.get(state_name, b'{}'))
+    root = state.get('root')
     has_cert, has_key = cert_name in raw, key_name in raw
     if has_cert != has_key or (root is not None and not has_cert):
         raise IdentitySetupError('Sunshine TLS credentials are incomplete. Restore the certificate and key for the primary profile and retry.')
@@ -170,6 +175,38 @@ def _prepare_identity(raw, stage):
         state['root'] = {'uniqueid': str(uuid.uuid4()), 'named_devices': []}
         raw[state_name] = json.dumps(state).encode()
     return raw
+
+
+def verify_profile_pairing(profile, managed, uid):
+    """Check that selecting a profile will not drop any of its paired clients."""
+    _directory(profile, uid, private=False)
+    config = _read_private(profile / 'sunshine.conf', uid).decode('utf-8')
+    paths = identity_paths(profile, flat=True)
+    default_paths = {
+        'file_state': paths.state,
+        'credentials_file': paths.state,
+        'cert': profile / 'credentials/cacert.pem',
+        'pkey': profile / 'credentials/cakey.pem',
+    }
+    for line in config.splitlines():
+        key, separator, value = line.partition('=')
+        expected = default_paths.get(key.strip())
+        if separator and expected and value.strip() not in (str(expected), str(expected.relative_to(profile))):
+            raise IdentitySetupError('The destination Sunshine profile uses custom identity paths. Restore its standard paths before switching.')
+
+    candidate = _source_files(profile, uid)
+    active = {name: _read_private(managed.directory / name, uid) for name in FILES}
+    incoming = _identity_state(candidate.get(FILES[0], b'{}')).get('root', {})
+    retained = _identity_state(active[FILES[0]]).get('root')
+    if not retained:
+        raise IdentitySetupError('The retained remote-login pairing state is incomplete. Repair the existing enrollment before switching.')
+    types = ('devices', 'named_devices')
+    if any(incoming.get(key) for key in types):
+        if (incoming.get('uniqueid') != retained['uniqueid']
+                or any(candidate.get(name) != active[name] for name in FILES[1:])
+                or any(client not in (retained.get(key) or []) for key in types
+                       for client in (incoming.get(key) or []))):
+            raise IdentitySetupError('The destination Sunshine profile has a different Moonlight pairing identity. It was preserved.')
 
 
 def migrate_identity(source,destination, *, uid):
@@ -247,10 +284,19 @@ def has_paired_clients():
     from monitorize.remote_login.settings import read_settings
 
     try:
-        settings = read_settings()
-        if settings.uid != os.getuid():
-            return None
-        root = json.loads(_read_private(identity_paths(settings.directory).state, settings.uid))['root']
+        uid = os.getuid()
+        if Path('/.flatpak-info').is_file():
+            from monitorize.platform.flatpak_remote_login import enrollment
+
+            if enrollment().get('enabled') is not True:
+                return None
+            directory = Path('/var/lib/monitorize/remote-login') / str(uid)
+        else:
+            settings = read_settings()
+            if settings.uid != uid or getattr(settings, 'profile_variant', 'native') != 'native':
+                return None
+            directory = settings.directory
+        root = json.loads(_read_private(identity_paths(directory).state, uid))['root']
         return bool(root.get('devices') or root.get('named_devices'))
     except (OSError, ValueError, KeyError, AttributeError):
         return None

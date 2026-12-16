@@ -482,114 +482,13 @@ def parse_system_setup_result(returncode, stdout, stderr, expected_request_id=No
 def remote_login_setup_status():
     """Read enrollment metadata only; does not contact or activate a service."""
     if _is_flatpak():
-        message = (
-            'Start at boot (Remote Login) uses the host display manager, the native Monitorize '
-            'service and Sunshine executable, and a separate monitorize-vkms installation. '
-            'For a Flatpak installation, configure Remote Login using native Monitorize on the host.'
-        )
-        return {
-            'available': False,
-            'live_available': False,
-            'live_message': message,
-            'enabled': False,
-            'create_login_virtual_display': False,
-            'login_display_policy_available': False,
-            'display_idle_timeout_seconds': 20,
-            'reason': 'flatpak_unsupported',
-            'protocols': {},
-            'supported': False,
-            'manager': '',
-            'compositor': '',
-            'validated': False,
-            'message': message,
-            'existing_login_display_only': False,
-            'recovery_available': False,
-            'maintenance_pending': False,
-        }
-    from monitorize.remote_login.settings import SETTINGS,read_settings
-    entry=Path('/usr/libexec/monitorize/remote-login/entry.py')
-    from monitorize.remote_login.display_managers import manager_capabilities
-    capability=manager_capabilities()
-    from monitorize.platform.remote_login_host import host_readiness
-    host=host_readiness()
-    source_stage=Path(__file__).resolve().parents[3]/'scripts/stage-remote-login.py'
-    source_install=source_stage.is_file()
-    repair=('Use Repair remote login in Settings to install matching service files with administrator authorization.'
-            if source_install else 'Verify or restore the Monitorize native package through your package manager, then refresh startup status. Reinstalling VKMS does not restore Monitorize package files.')
-    live=host_readiness(require_live=True)
-    result={'available':host['available'],'live_available':bool(live['available'] and capability['supported']),
-            'live_message':live['message'],'enabled':False,'create_login_virtual_display':False,'login_display_policy_available':login_display_policy_available(),'display_idle_timeout_seconds':20,'reason':host['reason'],'protocols':host['protocols'],
-            'supported':capability['supported'],'manager':capability['manager'],
-            'compositor':capability['compositor'],'validated':capability['validated'],
-            'message':capability['message'] if host['available'] else host['message']}
-    if host['reason'] in ('missing_assets', 'invalid_assets'):
-        result['message']=host['message'] + '. ' + repair
-    if host['available']:
-        from monitorize.platform import remote_login_host
-        installed_checker=Path('/usr/lib/monitorize-remote-login/monitorize/platform/remote_login_host.py')
-        try:matching=installed_checker.read_bytes()==Path(remote_login_host.__file__).read_bytes()
-        except OSError:matching=False
-        if not matching:
-            result.update(available=False,reason='service_update_required',
-                          message='The app and installed remote-login setup helper have different compatibility checks. '+repair)
-    if result['available'] and capability['manager'] in ('sddm.service','gdm.service','lightdm.service'):
-        installed=Path('/usr/lib/monitorize-remote-login/monitorize/remote_login/display_managers.py')
-        x11 = capability.get('display_server') == 'x11'
-        protocol = ('LIGHTDM_X11_PROTOCOL' if capability['manager'] == 'lightdm.service' else
-                    'SDDM_X11_PROTOCOL' if x11 else
-                    'GDM_WAYLAND_PROTOCOL' if capability['manager'] == 'gdm.service' else 'SDDM_WAYLAND_PROTOCOL')
-        try:
-            version = 2 if capability['manager'] == 'lightdm.service' else 1
-            current = f'{protocol} = {version}' in installed.read_text()
-            if x11:
-                current = current and installed.with_name('sddm_x11.py').is_file()
-            if current and (capability['manager'] == 'lightdm.service'
-                            or capability.get('service_unit') == 'display-manager-legacy.service'):
-                from monitorize.remote_login import display_managers, sddm_x11
-                modules = (display_managers, sddm_x11) if x11 else (display_managers,)
-                current = all(
-                    installed.with_name(Path(module.__file__).name).read_bytes()
-                    == Path(module.__file__).read_bytes()
-                    for module in modules
-                )
-        except OSError:
-            current = False
-        if not current:
-            result.update(available=False, reason='service_update_required',
-                          message='Install the matching remote-login service update before setup. '+repair)
-    if result['available'] and capability['manager'] == 'lightdm.service':
-        from monitorize.platform.remote_login_host import _constant, _read
-        runtime = Path('/usr/lib/monitorize-vkms/monitorize_vkms/boot_runtime.py')
-        try:
-            current = _constant(_read(runtime, Path('/'), 0), 'CINNAMON_REMOTE_LOGIN_PROTOCOL') == 2
-        except (OSError, ValueError, SyntaxError):
-            current = False
-        if not current:
-            result.update(available=False, live_available=False, reason='host_incompatible',
-                          message='Install the matching monitorize-vkms update for LightDM remote login.')
-    result['existing_login_display_only'] = capability['manager'] in ('sddm.service', 'lightdm.service') and capability.get('display_server') == 'x11'
-    if SETTINGS.exists():
-        try:
-            settings=read_settings()
-            if settings.uid!=os.getuid():
-                result.update(available=False,message='Remote login belongs to another local account.')
-            else:
-                result['enabled']=settings.enabled
-                result['create_login_virtual_display']=getattr(settings,'create_login_virtual_display',False)
-                result['display_idle_timeout_seconds']=getattr(settings,'display_idle_timeout_seconds',20)
-                if getattr(settings,'manager','plasmalogin.service')!=capability['manager']:
-                    result.update(supported=False,message='Display manager changed after enrollment. Revalidate remote-login setup.')
-        except ValueError:result.update(available=False,message='Remote-login configuration needs administrator repair.')
-    if not result['available']:
-        result.update(live_available=False,live_message=result['message'])
-    from monitorize.platform.remote_login_host import _constant
-    try:
-        result['recovery_available']=(_constant(Path('/usr/lib/monitorize-remote-login/monitorize/remote_login/enrollment.py').read_text(),'SETUP_RECOVERY_PROTOCOL')==1
-            and _constant(HELPER.read_text(),'REMOTE_LOGIN_RECOVERY_PROTOCOL')==1)
-    except (OSError,ValueError,SyntaxError):result['recovery_available']=False
-    try:result['maintenance_pending']=Path('/var/lib/monitorize/remote-login-package.json').exists()
-    except OSError:result['maintenance_pending']=False
-    return result
+        from monitorize.platform.flatpak_remote_login import setup_status
+
+        return setup_status()
+    from monitorize.remote_login.setup_status import status
+
+    source_stage = Path(__file__).resolve().parents[3] / 'scripts/stage-remote-login.py'
+    return status(profile_variant='native', source_install=source_stage.is_file())
 
 
 def _prepare_remote_login_profile(profile, uid):
@@ -629,12 +528,58 @@ def _prepare_remote_login_profile(profile, uid):
 
 def prepare_current_remote_login_profile():
     uid = os.getuid()
-    profile = Path(pwd.getpwuid(uid).pw_dir) / '.config/monitorize/sunshine-1'
+    from monitorize.remote_login.settings import profile_path
+
+    profile = profile_path(pwd.getpwuid(uid).pw_dir, 'flatpak' if _is_flatpak() else 'native')
     try:
         _prepare_remote_login_profile(profile, uid)
     except (OSError, ValueError) as error:
         raise ValueError('Could not secure the primary Sunshine profile. '
                          'Check its ownership and permissions before retrying startup setup.') from error
+
+
+def _remote_login_command(action, *arguments):
+    if _is_flatpak():
+        from monitorize.platform.flatpak_remote_login import authorized_command
+
+        return authorized_command(action, *arguments)
+    pkexec = shutil.which('pkexec')
+    if not pkexec:
+        raise RuntimeError('Install Polkit and run an authentication agent in your desktop.')
+    return [pkexec, str(HELPER), '--remote-login', action, *arguments]
+
+
+def _remote_login_conflict(status):
+    if status.get('reason') == 'enrollment_conflict':
+        return {'success': False, 'message': status['message']}
+    return None
+
+
+def switch_remote_login_profile(*, terminal=False):
+    """Explicitly claim saved, disabled Remote Login pairing for this build."""
+    status = remote_login_setup_status()
+    if status.get('switch_profile_available') is not True:
+        return {'success': False, 'message': status.get('message', 'Remote Login profile transfer is unavailable.')}
+    variant = 'flatpak' if _is_flatpak() else 'native'
+    action = 'switch-profile-' + variant
+    from monitorize.platform.sunshine_service import ensure_sunshine_tray_disabled, get_sunshine_config_path
+
+    try:
+        if not Path(get_sunshine_config_path(1)).is_file():
+            ensure_sunshine_tray_disabled(1)
+        prepare_current_remote_login_profile()
+        if terminal:
+            from monitorize.platform.host_setup import _boot_request
+
+            return _boot_request(action)
+        result = run_authorized(_remote_login_command(action), text=True, capture_output=True, check=False)
+        response = parse_system_setup_result(result.returncode, result.stdout, result.stderr)
+        if response.get('success') and (response.get('action') != action or response.get('profile_variant') != variant):
+            return {'success': False, 'outcome_unknown': True,
+                    'message': 'The administrator helper did not confirm the selected pairing profile. Refresh startup status.'}
+        return response
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        return {'success': False, 'message': str(error)}
 
 
 def apply_remote_login_setup(enabled):
@@ -645,66 +590,71 @@ def apply_remote_login_setup(enabled):
     if enabled and not status['available']:return {'success':False,'message':status['message']}
     if enabled and not status.get('live_available'):
         return {'success':False,'configured':bool(status.get('enabled')),'message':status.get('live_message','Install live-enrollment service updates first.')}
-    pkexec=shutil.which('pkexec')
-    if not pkexec:return {'success':False,'message':'Install Polkit and run an authentication agent in your desktop.'}
+    blocked = _remote_login_conflict(status)
+    if blocked:
+        return blocked
+    if _is_flatpak() and not enabled and status.get('profile_variant') != 'flatpak':
+        return {'success': False, 'message': status['message']}
+    action = ('enable-live-flatpak' if _is_flatpak() else 'enable-live') if enabled else 'disable'
     if enabled:
         try:
             prepare_current_remote_login_profile()
         except ValueError as error:
             return {'success': False, 'message': str(error)}
     try:
-        result=run_authorized([pkexec,str(HELPER),'--remote-login','enable-live' if enabled else 'disable'],
+        result=run_authorized(_remote_login_command(action),
             text=True,capture_output=True,check=False)
     except subprocess.TimeoutExpired:return {'success':False,'outcome_unknown':True,'message':'Remote-login setup outcome is unknown. Refresh startup status before retrying.'}
-    except OSError:return {'success':False,'message':'Could not start the installed administrator setup helper.'}
+    except (OSError, RuntimeError) as error:return {'success':False,'message':str(error)}
     response=parse_system_setup_result(result.returncode,result.stdout,result.stderr)
-    if response.get('action','enable-live' if enabled else 'disable')!=('enable-live' if enabled else 'disable'):
+    if response.get('action', action) != action:
         return {'success':False,'outcome_unknown':True,'message':'The administrator helper reported a different startup action. Refresh startup status before retrying.'}
     return response
 
 
 def apply_remote_login_recovery(disable_boot=False):
     status=remote_login_setup_status()
+    blocked = _remote_login_conflict(status)
+    if blocked:
+        return blocked
     if not status.get('recovery_available'):
         return {'success':False,'message':'The installed remote-login helper does not support maintenance recovery.'}
-    pkexec=shutil.which('pkexec')
-    if not pkexec:return {'success':False,'message':'Polkit (pkexec) is not installed.'}
     action='recover-disable' if disable_boot else 'recover'
     try:
-        result=run_authorized([pkexec,str(HELPER),'--remote-login',action],capture_output=True,text=True,check=False)
+        result=run_authorized(_remote_login_command(action),capture_output=True,text=True,check=False)
         response=parse_system_setup_result(result.returncode,result.stdout,result.stderr)
         if response.get('action',action)!=action:
             return {'success':False,'outcome_unknown':True,'message':'The administrator helper did not confirm the requested recovery action. Refresh startup status.'}
         return {**response,'request_completed':bool(disable_boot and response.get('success'))}
-    except OSError:return {'success':False,'message':'Could not start administrator recovery.'}
+    except (OSError, RuntimeError) as error:return {'success':False,'message':str(error)}
 
 
 
 def prepare_desktop_fallback():
     """Explicit administrator handoff; no persistent boot preference changes."""
-    installed=Path('/usr/lib/monitorize-remote-login/monitorize/remote_login/enrollment.py')
+    if _is_flatpak():
+        status = remote_login_setup_status()
+        if not status.get('enabled') or status.get('profile_variant') != 'flatpak':
+            return {'success': False, 'message': status['message']}
+    else:
+        installed = Path('/usr/lib/monitorize-remote-login/monitorize/remote_login/enrollment.py')
+        try:
+            if 'DESKTOP_FALLBACK_PROTOCOL = 1' not in installed.read_text():
+                return {'success': False, 'message': 'Install the updated remote-login system assets once to enable safe desktop fallback.'}
+        except OSError:
+            return {'success': False, 'message': 'Install remote-login system assets to enable safe desktop fallback.'}
     try:
-        if 'DESKTOP_FALLBACK_PROTOCOL = 1' not in installed.read_text():
-            return {'success':False,'message':'Install the updated remote-login system assets once to enable safe desktop fallback.'}
-    except OSError:return {'success':False,'message':'Install remote-login system assets to enable safe desktop fallback.'}
-    pkexec=shutil.which('pkexec')
-    if not pkexec:return {'success':False,'message':'Desktop fallback needs administrator authorization through Polkit.'}
-    try:
-        result=run_authorized([pkexec,str(HELPER),'--remote-login','fallback'],capture_output=True,text=True,timeout=90,check=False)
+        result=run_authorized(_remote_login_command('fallback'),capture_output=True,text=True,timeout=90,check=False)
         return parse_system_setup_result(result.returncode,result.stdout,result.stderr)
-    except (OSError,subprocess.TimeoutExpired):return {'success':False,'message':'Desktop fallback authorization or ownership release failed; inspect the remote-login journal.'}
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):return {'success':False,'message':'Desktop fallback authorization or ownership release failed; inspect the remote-login journal.'}
 
 
 def login_display_policy_available():
-    from monitorize.platform.remote_login_host import _constant
-    try:
-        enrollment=Path('/usr/lib/monitorize-remote-login/monitorize/remote_login/enrollment.py').read_text()
-        capture=Path('/usr/lib/monitorize-remote-login/monitorize/remote_login/login_primary.py').read_text()
-        return (_constant(enrollment,'LOGIN_DISPLAY_POLICY_PROTOCOL')==1
-                and _constant(capture,'LOGIN_DISPLAY_POLICY_PROTOCOL')==1
-                and 'login-virtual-on' in HELPER.read_text()
-                and 'setup-login-virtual-on' in Path('/usr/libexec/monitorize/remote-login/entry.py').read_text())
-    except (OSError,ValueError,SyntaxError):return False
+    if _is_flatpak():
+        return remote_login_setup_status().get('login_display_policy_available', False)
+    from monitorize.remote_login.setup_status import login_display_policy_available as supported
+
+    return supported()
 
 
 def apply_login_virtual_display(enabled):
@@ -715,13 +665,11 @@ def apply_login_virtual_display(enabled):
         return {'success':False,'message':'Enable Start at boot before changing login-screen capture.'}
     if not login_display_policy_available():
         return {'success':False,'message':'Install the login-screen display policy service update before changing this option.'}
-    pkexec=shutil.which('pkexec')
-    if not pkexec:return {'success':False,'message':'Login-screen settings need administrator authorization through Polkit.'}
     try:
-        result=run_authorized([pkexec,str(HELPER),'--remote-login','login-virtual-on' if enabled else 'login-virtual-off'],
+        result=run_authorized(_remote_login_command('login-virtual-on' if enabled else 'login-virtual-off'),
             capture_output=True,text=True,timeout=120,check=False)
         return parse_system_setup_result(result.returncode,result.stdout,result.stderr)
-    except (OSError,subprocess.TimeoutExpired):
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
         return {'success':False,'message':'Login-screen settings authorization failed or timed out. Check the saved option before retrying.'}
 
 
@@ -737,17 +685,19 @@ def apply_display_idle_timeout(seconds):
     status=remote_login_setup_status()
     if not status.get('available') or not status.get('enabled'):
         return {'success':False,'message':'Enable Start at boot before changing the display timeout.'}
-    installed=Path('/usr/lib/monitorize-remote-login/monitorize/remote_login/enrollment.py')
-    try:current='DISPLAY_IDLE_TIMEOUT_PROTOCOL = 1' in installed.read_text()
-    except OSError:current=False
-    if not current:return {'success':False,'message':'Install the display timeout service update before changing this option.'}
-    pkexec=shutil.which('pkexec')
-    if not pkexec:return {'success':False,'message':'Display timeout settings need administrator authorization through Polkit.'}
+    if not _is_flatpak():
+        installed = Path('/usr/lib/monitorize-remote-login/monitorize/remote_login/enrollment.py')
+        try:
+            current = 'DISPLAY_IDLE_TIMEOUT_PROTOCOL = 1' in installed.read_text()
+        except OSError:
+            current = False
+        if not current:
+            return {'success': False, 'message': 'Install the display timeout service update before changing this option.'}
     try:
-        result=run_authorized([pkexec,str(HELPER),'--remote-login','timeout','--display-idle-timeout',str(seconds)],
+        result=run_authorized(_remote_login_command('timeout', '--display-idle-timeout', str(seconds)),
                               capture_output=True,text=True,timeout=60,check=False)
         return parse_system_setup_result(result.returncode,result.stdout,result.stderr)
-    except (OSError,subprocess.TimeoutExpired):
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
         return {'success':False,'message':'Display timeout authorization failed or timed out. Refresh Settings before retrying.'}
 
 

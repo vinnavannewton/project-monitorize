@@ -32,6 +32,17 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaises(ValueError):desktop_command(settings,{'capture':'kms','output_name':'Virtual-4',
             'stream_options':{'file_state':'/untrusted'}})
 
+    def test_flatpak_profile_uses_host_engine_and_the_same_identity_directory(self):
+        from monitorize.remote_login.settings import Settings, profile_path
+
+        home='/home/account'
+        settings=Settings(True,1000,1000,'account',home,str(profile_path(home,'flatpak')),
+                          'software','',profile_variant='flatpak')
+        argv,_=desktop_command(settings,{'capture':'kms','output_name':'Virtual-4'})
+        self.assertEqual(argv[0],'/usr/libexec/monitorize/sunshine')
+        self.assertEqual(argv[1],str(profile_path(home,'flatpak')/'sunshine.conf'))
+        self.assertIn('file_state=/var/lib/monitorize/remote-login/1000/identity/sunshine_state.json',argv)
+
     def test_auto_settings_clear_profile_without_empty_cli_values(self):
         import tempfile
         from monitorize.remote_login.runner import write_desktop_config

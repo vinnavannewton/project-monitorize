@@ -6,6 +6,34 @@ Native Arch/RPM/DEB packages include the remote-login service assets and private
 setup helper. Install compatible `monitorize-vkms` host support separately, then
 enable **Settings → Start Monitorize after login → Also start at boot**.
 
+### Flatpak host support
+
+The Flatpak can control the same host services as the native application. The
+login screen needs a host-native Sunshine executable and systemd services.
+Install [monitorize-vkms](https://github.com/vinnavannewton/monitorize-vkms)
+separately. A matching native Monitorize package provides the host files. For a
+source-managed host, stage just the service, its setup helper, and the native
+Sunshine engine and assets. The desktop application stays in the Flatpak.
+
+```sh
+python3 scripts/stage-remote-login.py --for-flatpak \
+    --sunshine /path/to/native/sunshine --assets /path/to/native/assets
+```
+
+Use the printed installation command. The stager checks that Sunshine runs
+with host libraries and leaves service activation to the Flatpak's startup
+settings. Use a native Monitorize Sunshine build for the target Linux
+distribution. Package-managed host files must be updated through their
+package manager.
+
+Only one Monitorize installation can own the host enrollment at a time. To
+transfer it, disable Remote Login from the current installation, stop both
+streaming engines, and select **Transfer Remote Login pairing** in the other
+installation's Startup settings. The Flatpak CLI equivalent is
+`flatpak run com.vinnavan.monitorize boot switch-profile`. Host setup retains
+the managed pairing identity and refuses a transfer if the destination has
+conflicting pairing data.
+
 If service assets are missing or incompatible, Settings offers graphical repair:
 
 - **Source installation:** choose **Repair remote login**. The app stages its

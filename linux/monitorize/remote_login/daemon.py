@@ -74,6 +74,7 @@ def build_service(settings,bus):
     units.boot_preparer=prepare_boot
     from .journal import StopJournal
     service=HandoffService(settings.uid,LogindSessions(transport),units,
+        profile_variant=settings.profile_variant,
         journal=StopJournal(settings.uid,Path("/proc/sys/kernel/random/boot_id").read_text().strip()))
     service.model.enabled=settings.enabled
     from .live_setup import complete_for_session

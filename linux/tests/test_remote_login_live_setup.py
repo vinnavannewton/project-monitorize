@@ -10,6 +10,7 @@ from monitorize.remote_login import live_setup as live
 
 class Backend:
     boot_id = 'boot-a'
+    profile_variant = 'native'
     def __init__(self): self.events=[]; self.fail=''; self.session='3'; self.lease=None
     def preflight(self, uid): self.events.append('preflight')
     def context(self, uid): return self.session
@@ -59,6 +60,19 @@ class LiveSetupTests(unittest.TestCase):
         self.run_setup()
         self.assertEqual(self.backend.lease['generation'],generation)
         self.assertEqual(self.backend.events,['preflight','configure','reserve','start'])
+
+    def test_interrupted_setup_does_not_resume_with_another_profile_variant(self):
+        self.backend.profile_variant='flatpak'
+        result=self.run_setup()
+        self.assertEqual(result['profile_variant'],'flatpak')
+        self.backend.events.clear()
+        self.backend.profile_variant='native'
+        self.backend.existing=lambda *args:True
+        with self.assertRaisesRegex(PermissionError,'pending for another'):
+            self.run_setup()
+        self.assertEqual(self.backend.events,['preflight'])
+        receipt=live.SetupReceipt(1000,root=self.root,owner_uid=os.getuid()).load()
+        self.assertEqual(receipt['profile_variant'],'flatpak')
     def test_repeated_enable_reuses_owned_listener_without_reconfiguration(self):
         self.backend.existing=lambda *args:True
         result=self.run_setup()

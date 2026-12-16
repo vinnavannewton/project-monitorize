@@ -57,9 +57,12 @@ class DeliveryTests(unittest.TestCase):
                 'usr/lib/monitorize-remote-login/monitorize/remote_login/gdm_context.py',
                 'usr/lib/monitorize-remote-login/monitorize/remote_login/gdm_probe.py',
                 'usr/lib/monitorize-remote-login/monitorize/remote_login/daemon.py',
+                'usr/lib/monitorize-remote-login/monitorize/remote_login/controller.py',
                 'usr/lib/monitorize-remote-login/monitorize/remote_login/enrollment.py',
                 'usr/lib/monitorize-remote-login/monitorize/remote_login/live_setup.py',
                 'usr/lib/monitorize-remote-login/monitorize/remote_login/package_lifecycle.py',
+                'usr/lib/monitorize-remote-login/monitorize/remote_login/setup_status.py',
+                'usr/lib/monitorize-remote-login/monitorize/remote_login/terminal.py',
                 'usr/libexec/monitorize/remote-login/entry.py',
                 'usr/libexec/monitorize/remote-login/package-guard.py',
                 'usr/libexec/monitorize/remote-login/repair.py',
@@ -78,6 +81,13 @@ class DeliveryTests(unittest.TestCase):
             self.assertEqual((root/'usr').stat().st_mode & 0o777,0o755)
             self.assertFalse((root/'usr/lib/monitorize-remote-login/monitorize/desktop').exists())
             self.assertIn('setup-enable-live',(root/'usr/libexec/monitorize/remote-login/entry.py').read_text())
+
+    def test_flatpak_only_grants_access_to_existing_remote_login_host_support(self):
+        manifest = (ROOT / 'packaging/flatpak/com.vinnavan.monitorize.yml').read_text()
+        self.assertIn('--system-talk-name=io.github.vinnavannewton.MonitorizeRemoteLogin1', manifest)
+        self.assertIn('--filesystem=/var/lib/monitorize/remote-login:rw', manifest)
+        self.assertNotIn('install-assets.py', manifest)
+        self.assertNotIn('monitorize-vkms-boot-display.service', manifest)
 
     def test_every_native_builder_stages_same_assets(self):
         for name in ('packaging/rpm/monitorize.spec','packaging/tumbleweed/monitorize.spec',
@@ -106,6 +116,36 @@ class DeliveryTests(unittest.TestCase):
             with patch.object(module.os,'geteuid',return_value=1000):
                 with self.assertRaises(ValueError):module.prepare(output,binary,assets)
             self.assertFalse(output.exists())
+
+    def test_flatpak_staging_checks_native_engine_and_leaves_vkms_separate(self):
+        from unittest.mock import patch
+
+        path = ROOT / 'scripts/stage-remote-login.py'
+        spec = importlib.util.spec_from_file_location('source_remote_assets', path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / 'engine'
+            binary.touch()
+            assets = root / 'assets'
+            (assets / 'web').mkdir(parents=True)
+            (assets / 'web/index.html').touch()
+            output = root / 'stage'
+            with (patch.object(module.os, 'geteuid', return_value=1000),
+                  patch.object(module, 'exact_kms_engine', return_value=True),
+                  patch.object(module, 'engine_launch_error', return_value='Missing native library.') as probe):
+                with self.assertRaisesRegex(ValueError, 'separately'):
+                    module.prepare(output, binary, assets, for_flatpak=True, vkms_source=root)
+                probe.assert_not_called()
+                with self.assertRaisesRegex(ValueError, 'Missing native library'):
+                    module.prepare(output, binary, assets, for_flatpak=True)
+                self.assertFalse(output.exists())
+                probe.return_value = ''
+                module.prepare(output, binary, assets, for_flatpak=True, announce=False)
+            self.assertFalse((output / 'usr/lib/monitorize-vkms').exists())
+            self.assertFalse((output / 'usr/bin/monitorize').exists())
+            self.assertTrue((output / 'usr/libexec/monitorize/sunshine').is_file())
 
     def test_source_staging_can_include_host_python_without_rebuilding_module(self):
         path=ROOT/'scripts/stage-remote-login.py'

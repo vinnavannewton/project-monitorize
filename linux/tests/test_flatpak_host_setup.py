@@ -121,14 +121,15 @@ class FlatpakHostSetupCommandTests(unittest.TestCase):
         self.assertIn("pkexec", err["terminal_command"])
         self.assertIn("--input", err["terminal_command"])
 
-    def test_remote_login_is_explicitly_native_only_in_flatpak(self):
-        with patch.object(system_setup, "_is_flatpak", return_value=True):
+    def test_flatpak_remote_login_reports_required_host_support(self):
+        with patch.object(system_setup, "_is_flatpak", return_value=True), \
+             patch("monitorize.platform.flatpak_remote_login.shutil.which", return_value=None):
             status = system_setup.remote_login_setup_status()
         self.assertFalse(status["available"])
         self.assertFalse(status["live_available"])
         self.assertFalse(status["enabled"])
-        self.assertEqual(status["reason"], "flatpak_unsupported")
-        self.assertIn("native", status["message"].lower())
+        self.assertEqual(status["reason"], "host_support_missing")
+        self.assertIn("host support", status["message"].lower())
         self.assertIn("flatpak", status["message"].lower())
 
     def test_input_status_queries_host_group_membership_inside_flatpak(self):

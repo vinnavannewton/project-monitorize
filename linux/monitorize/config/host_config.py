@@ -98,11 +98,17 @@ def _revision(document):
 
 
 def _boot_state():
+    from monitorize.platform import flatpak_remote_login
+
+    if flatpak_remote_login.in_flatpak():
+        status = flatpak_remote_login.enrollment()
+        return {"enabled": status.get("enabled") is True,
+                "create_login_virtual_display": status.get("create_login_virtual_display") is True}
     try:
         enrolled = read_settings()
     except ValueError:
         return {"enabled": False, "create_login_virtual_display": False}
-    if enrolled.uid != os.getuid():
+    if enrolled.uid != os.getuid() or getattr(enrolled, "profile_variant", "native") != "native":
         return {"enabled": False, "create_login_virtual_display": False}
     return {"enabled": enrolled.enabled,
             "create_login_virtual_display": enrolled.create_login_virtual_display}

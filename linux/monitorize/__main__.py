@@ -5,12 +5,16 @@ import sys
 
 def _remote_controller_required():
     import os
+    from monitorize.platform import flatpak_remote_login
     from monitorize.remote_login.settings import SETTINGS, read_settings
+    if flatpak_remote_login.in_flatpak():
+        return flatpak_remote_login.enrollment().get('enabled') is True
     if not SETTINGS.exists():
         return False
     try:
         settings = read_settings()
-        return settings.enabled and settings.uid == os.getuid()
+        return (settings.enabled and settings.uid == os.getuid()
+                and getattr(settings, 'profile_variant', 'native') == 'native')
     except ValueError:
         return False
 

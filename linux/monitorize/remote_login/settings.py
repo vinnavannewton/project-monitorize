@@ -9,6 +9,29 @@ import re
 import stat
 
 SETTINGS=Path('/etc/monitorize/remote-login.json')
+PROFILE_VARIANTS = {
+    'native': Path('.config/monitorize/sunshine-1'),
+    'flatpak': Path('.var/app/com.vinnavan.monitorize/config/monitorize/sunshine-1'),
+}
+
+
+def profile_path(home, variant='native'):
+    """Resolve the fixed primary profile for the selected installation type."""
+    if not isinstance(variant, str) or variant not in PROFILE_VARIANTS:
+        raise ValueError('Unsupported remote-login profile variant.')
+    if not Path(home).is_absolute():
+        raise ValueError('The enrolled account needs an absolute home directory.')
+    return Path(home) / PROFILE_VARIANTS[variant]
+
+
+def require_profile_owner(settings, uid, variant):
+    if settings.uid != uid:
+        raise PermissionError('Remote login is enrolled for another account.')
+    if settings.profile_variant != variant:
+        raise PermissionError(
+            f'Remote login is enrolled for the {settings.profile_variant} Monitorize profile. '
+            'Use that installation to manage its existing enrollment.'
+        )
 
 
 @dataclass(frozen=True)
@@ -24,6 +47,7 @@ class Settings:
     manager: str = "plasmalogin.service"
     create_login_virtual_display: bool = False
     display_idle_timeout_seconds: int = 20
+    profile_variant: str = 'native'
 
     @property
     def login_primary_display(self):return not self.create_login_virtual_display
@@ -69,6 +93,10 @@ def read_settings(path=SETTINGS,*,owner_uid=0,account_lookup=pwd.getpwuid):
         if encoder not in ('software','vaapi','nvenc'):raise ValueError()
         if not isinstance(adapter,str) or (adapter and not re.fullmatch(r'/dev/dri/renderD[0-9]+',adapter)):raise ValueError()
         if not isinstance(profile,str) or not Path(profile).is_absolute() or '\n' in profile or '\r' in profile:raise ValueError()
+        variant = values.get('profile_variant', 'native')
+        expected_profile = profile_path(account.pw_dir, variant)
+        if 'profile_variant' in values and profile != str(expected_profile):
+            raise ValueError()
         # Compatibility only: retire an existing experimental enrollment without
         # losing its original encoder. There is no persistent runtime anymore.
         mode=values.get('transition_mode','reconnect')
@@ -78,7 +106,7 @@ def read_settings(path=SETTINGS,*,owner_uid=0,account_lookup=pwd.getpwuid):
             adapter=values.get('reconnect_adapter','')
             if encoder not in ('software','vaapi','nvenc'):raise ValueError()
             if not isinstance(adapter,str) or (adapter and not re.fullmatch(r'/dev/dri/renderD[0-9]+',adapter)):raise ValueError()
-        return Settings(enabled,uid,gid,account.pw_name,account.pw_dir,profile,encoder,adapter,values['manager'],virtual,timeout)
+        return Settings(enabled,uid,gid,account.pw_name,account.pw_dir,profile,encoder,adapter,values['manager'],virtual,timeout,variant)
     except (OSError,ValueError,TypeError,KeyError):
         raise ValueError('Remote-login configuration is unsafe, unsupported or no longer matches its account.') from None
 

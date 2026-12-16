@@ -62,6 +62,21 @@ from monitorize.platform.monitorize_vkms_dbus import MonitorizeVkmsClient, VkmsC
 from monitorize.platform.vkms_backend import open_monitorize_vkms_install_page
 
 
+def _verify_desktop_fallback(*, allow_disabled=False):
+    from monitorize.platform import flatpak_remote_login
+    from monitorize.platform.remote_login_identity import desktop_fallback_allowed
+    from monitorize.remote_login.settings import read_settings
+
+    if flatpak_remote_login.in_flatpak():
+        status = flatpak_remote_login.enrollment()
+        return (status.get('profile_variant') == 'flatpak'
+                and (status.get('desktop_fallback_allowed') is True
+                     or allow_disabled and status.get('enabled') is False))
+    settings = read_settings()
+    return (getattr(settings, 'profile_variant', 'native') == 'native'
+            and (allow_disabled and not settings.enabled or desktop_fallback_allowed(settings)))
+
+
 class MonitorizeBackend(QObject):
     UI_LOG_TAIL_BYTES = 16 * 1024
     _desktopFallbackFinished = pyqtSignal(object)
@@ -430,9 +445,7 @@ class MonitorizeBackend(QObject):
         self._desktop_fallback_generation=0
         self._desktopFallbackFinished.connect(self._finish_desktop_fallback)
         try:
-            from monitorize.remote_login.settings import read_settings
-            from monitorize.platform.remote_login_identity import desktop_fallback_allowed
-            self._desktop_fallback=self._remote_login.enabled and desktop_fallback_allowed(read_settings())
+            self._desktop_fallback = self._remote_login.enabled and _verify_desktop_fallback()
         except (OSError,ValueError):pass
         if self._desktop_fallback:
             self._remote_login.timer.stop();self._remote_login.enabled=False
@@ -633,7 +646,7 @@ class MonitorizeBackend(QObject):
         return {**status, **self._remote_repair_options}
 
     def _refresh_remote_repair_options(self):
-        if self._closing or self._remote_repair_options_busy:
+        if os.path.isfile('/.flatpak-info') or self._closing or self._remote_repair_options_busy:
             return
         self._remote_repair_options_busy = True
 
@@ -738,6 +751,12 @@ class MonitorizeBackend(QObject):
             self._live_setup.interruptionRequested.connect(self.recoveryDecisionRequested.emit)
         self._live_setup.begin(enabled)
 
+    @pyqtSlot()
+    def switchRemoteLoginProfile(self):
+        result = self._recovery_operations().begin('switch_profile')
+        if not result.get('pending'):
+            self.remoteLoginSetupFinished.emit(result)
+
     @pyqtSlot(str,bool)
     def resolveRecoveryDecision(self,request_id,accepted):
         coordinator=getattr(self,'_live_setup',None)
@@ -803,9 +822,7 @@ class MonitorizeBackend(QObject):
             self._desktop_fallback_generation+=1
             self._desktop_fallback_pending=False
             try:
-                from monitorize.platform.remote_login_identity import desktop_fallback_allowed
-                from monitorize.remote_login.settings import read_settings
-                self._desktop_fallback=desktop_fallback_allowed(read_settings())
+                self._desktop_fallback = _verify_desktop_fallback()
             except (OSError,ValueError):self._desktop_fallback=True
         if self._desktop_fallback:
             self._remote_login.timer.stop();self._remote_login.enabled=False
@@ -939,10 +956,7 @@ class MonitorizeBackend(QObject):
         # independent ownership guard. Verify the same boot/session grant before
         # changing the UI runtime or starting an ordinary Mirror/Extend listener.
         try:
-            from monitorize.remote_login.settings import read_settings
-            from monitorize.platform.remote_login_identity import desktop_fallback_allowed
-            settings=read_settings()
-            if settings.enabled and not desktop_fallback_allowed(settings):
+            if not _verify_desktop_fallback(allow_disabled=True):
                 raise RuntimeError('Desktop handoff permission could not be verified for this login. Refresh remote-login setup and retry; normal streaming was not started.')
         except (OSError,ValueError,RuntimeError) as error:
             self.configurationApplyFinished.emit(False,str(error))

@@ -367,6 +367,15 @@ Item {
                     color: theme.textSecondary
                     Layout.fillWidth: true
                 }
+                CustomButton {
+                    objectName: "switchRemoteLoginProfile"
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: "Transfer Remote Login pairing"
+                    visible: page.bootStatus.switch_profile_available === true
+                    enabled: !backend.remoteLoginSetupBusy && !backend.sessionBusy
+                    onClicked: backend.switchRemoteLoginProfile()
+                }
                 SelectableMessage {
                     objectName: "remoteLoginRepairExplanation"
                     text: page.bootStatus.repair_message || ""

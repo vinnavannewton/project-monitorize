@@ -82,9 +82,11 @@ class AdoptionWiringTests(unittest.TestCase):
             state['phase']='desktop'
             return {'connector':'Virtual-1'}
         boot.desktop_operation_installed=Mock(side_effect=adopt)
-        settings=SimpleNamespace(uid=1000,directory=Path('/unused'),enabled=True,display_idle_timeout_seconds=20)
+        settings=SimpleNamespace(uid=1000,directory=Path('/unused'),enabled=True,
+                                 display_idle_timeout_seconds=20,profile_variant='flatpak')
         with patch.dict('sys.modules',{'monitorize_vkms':host,'monitorize_vkms.helper':helper,'monitorize_vkms.boot_display':boot}),patch.object(daemon,'require_installed'),patch.object(daemon,'DescriptorStore') as store,patch.object(daemon,'EngineUnits'),patch.object(daemon,'LogindSessions'),patch('monitorize.remote_login.journal.StopJournal'):
-            daemon.build_service(settings,Mock())
+            service = daemon.build_service(settings,Mock())
+            self.assertEqual(service.profile_variant, 'flatpak')
             adopter=store.call_args.args[2]
             self.assertEqual(adopter(1000,'s1'),{'connector':'Virtual-1'})
             self.assertEqual(state['phase'],'desktop')

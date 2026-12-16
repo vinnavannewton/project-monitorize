@@ -28,6 +28,9 @@ finish-args:
   - --filesystem=home
   - --filesystem=xdg-config/autostart:create
   - --filesystem=xdg-run/pipewire-0
+  # The enrolled user's private pairing identity and engine lock are shared
+  # with the native boot service. The host enforces ownership and file modes.
+  - --filesystem=/var/lib/monitorize/remote-login:rw
   - --share=ipc
   - --share=network
   - --socket=pulseaudio
@@ -42,6 +45,7 @@ finish-args:
   - --talk-name=org.kde.StatusNotifierWatcher
   - --system-talk-name=org.freedesktop.Avahi
   - --system-talk-name=org.freedesktop.NetworkManager
+  - --system-talk-name=io.github.vinnavannewton.MonitorizeRemoteLogin1
   - --system-talk-name=io.github.vinnavannewton.MonitorizeVkms1
 
 modules:
@@ -60,7 +64,9 @@ modules:
         url: https://github.com/boostorg/boost/releases/download/boost-1.92.0/boost-1.92.0-cmake.tar.xz
         sha256: 9bed76128d4e46755dbe818487788c6fceb6f72b378f4daa49b7e1e600d9088d
   - ../../external/sunshine/packaging/linux/flatpak/modules/libevdev.json
-  - ../../external/sunshine/packaging/linux/flatpak/modules/miniupnpc.json
+  # Older Flatpak Builder versions let CMake default to lib64, which the
+  # SDK's pkg-config does not search for application libraries.
+  - modules/miniupnpc.json
   - ../../external/sunshine/packaging/linux/flatpak/modules/numactl.json
   # Monitorize probes VA-API render devices with vainfo inside the sandbox.
   - name: libva-utils
