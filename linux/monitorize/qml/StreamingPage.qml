@@ -96,10 +96,9 @@ Item {
                     visible: !remoteError.visible
                     color: theme.textPrimary; wrapMode: Text.WordWrap; Layout.fillWidth: true
                 }
-                TextEdit {
-                    text: backend.localIp + ":" + backend.sunshinePort
-                    readOnly: true; selectByMouse: true
-                    color: theme.textSecondary; Layout.fillWidth: true
+                SessionAddress {
+                    address: backend.localIp + ":" + backend.sunshinePort
+                    Layout.fillWidth: true
                 }
                 DisplayError { id: remoteError; instance: 1; Layout.fillWidth: true }
             }
@@ -127,12 +126,10 @@ Item {
                             readOnly: true; selectByMouse: true
                             activeFocusOnPress: true
                         }
-                        TextEdit {
+                        SessionAddress {
                             visible: backend.sessionMode === "Mirror" && backend.sessionRunning
-                            text: backend.localIp + ":" + backend.sunshinePort; color: theme.textSecondary; font.pixelSize: 13
-                            Layout.fillWidth: true; wrapMode: TextEdit.WrapAnywhere
-                            readOnly: true; selectByMouse: true
-                            activeFocusOnPress: true
+                            address: backend.localIp + ":" + backend.sunshinePort
+                            Layout.fillWidth: true
                         }
                         DisplayError { id: mirrorError; instance: 1; Layout.fillWidth: true }
                     }
@@ -178,12 +175,20 @@ Item {
                                     color: displayCard.modelData.live ? "#34d681" : theme.textMuted
                                 }
                                 TextEdit {
-                                    text: displayCard.modelData.state + (backend.sessionRunning ? "\n" + displayCard.modelData.address : "")
+                                    id: displayStatusText
+                                    text: displayCard.modelData.state
                                     color: theme.textSecondary; font.pixelSize: 12
                                     Layout.fillWidth: true; wrapMode: TextEdit.WrapAnywhere
                                     readOnly: true; selectByMouse: true
                                     activeFocusOnPress: true
                                 }
+                            }
+                            SessionAddress {
+                                visible: backend.sessionRunning
+                                address: displayCard.modelData.address
+                                fontSize: 12
+                                x: displayStatusText.x
+                                width: parent.width - x
                             }
                             DisplayError { instance: displayCard.modelData.number; width: parent.width }
                         }
