@@ -16,6 +16,43 @@ INSTALL_MESSAGE = (
     'Install monitorize-vkms separately when required.'
 )
 
+# Read only ownership fields from the root-owned record. Older native packages
+# have no enrollment command and wrote records without a profile variant.
+_LEGACY_NATIVE_ENROLLMENT = """
+import json
+import os
+from pathlib import Path
+import pwd
+import stat
+
+path = Path('/etc/monitorize/remote-login.json')
+try:
+    for directory in (path.parent.parent, path.parent):
+        info = directory.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid or info.st_mode & 0o022:
+            raise ValueError()
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, 'rb') as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid or info.st_mode & 0o022:
+            raise ValueError()
+        data = source.read(4097)
+    if len(data) > 4096:
+        raise ValueError()
+    record = json.loads(data)
+    account = pwd.getpwuid(os.getuid())
+    if (not isinstance(record, dict) or record.get('schema_version') != 1
+            or type(record.get('uid')) is not int or record['uid'] != account.pw_uid
+            or type(record.get('gid')) is not int or record['gid'] != account.pw_gid
+            or record.get('username') != account.pw_name or record.get('home') != account.pw_dir
+            or type(record.get('enabled')) is not bool
+            or record.get('profile_variant', 'native') != 'native'):
+        raise ValueError()
+except (OSError, ValueError, KeyError):
+    raise SystemExit(1)
+print(json.dumps({'profile_variant': 'native', 'enrollment_enabled': record['enabled']}))
+"""
+
 
 def in_flatpak():
     return INFO.is_file()
@@ -61,6 +98,24 @@ def setup_status():
 
 def enrollment():
     return _invoke('setup-enrollment', timeout=4)
+
+
+def manual_identity_status():
+    status = enrollment()
+    if status.get('success') is not False:
+        return status
+    try:
+        result = subprocess.run(
+            [*host_command(), '/usr/bin/python3', '-I', '-c', _LEGACY_NATIVE_ENROLLMENT],
+            capture_output=True, text=True, timeout=4, check=True,
+        )
+        legacy = json.loads(result.stdout)
+        if (isinstance(legacy, dict) and legacy.get('profile_variant') == 'native'
+                and type(legacy.get('enrollment_enabled')) is bool):
+            return legacy
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        pass
+    return status
 
 
 def controller_request(action, payload=None):

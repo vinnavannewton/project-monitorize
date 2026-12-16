@@ -1,8 +1,10 @@
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock,patch
+from monitorize.platform import flatpak_remote_login
 from monitorize.platform import sunshine_service as service
 from monitorize.platform.remote_login_identity import identity_paths
 
@@ -46,6 +48,27 @@ class ManagedSunshineTests(unittest.TestCase):
             service._SUNSHINE_ENGINE_OWNERS.clear();service._SUNSHINE_PROCESSES.clear()
 
 class ManualIdentityTests(unittest.TestCase):
+    def test_flatpak_allows_ordinary_identity_with_disabled_legacy_native_enrollment(self):
+        with patch.object(flatpak_remote_login, 'in_flatpak', return_value=True), \
+             patch.object(flatpak_remote_login, 'enrollment', return_value={'success': False}), \
+             patch.object(flatpak_remote_login, 'host_command', return_value=['flatpak-spawn', '--host']), \
+             patch.object(Path, 'exists', return_value=True), \
+             patch.object(flatpak_remote_login.subprocess, 'run') as probe:
+            probe.return_value.stdout = '{"profile_variant":"native","enrollment_enabled":false}'
+            self.assertIsNone(service._enrolled_manual_identity(1))
+            probe.return_value.stdout = '{"profile_variant":"native","enrollment_enabled":true}'
+            with self.assertRaisesRegex(RuntimeError, 'native Monitorize'):
+                service._enrolled_manual_identity(1)
+            probe.side_effect = subprocess.CalledProcessError(1, ['flatpak-spawn'])
+            with self.assertRaisesRegex(RuntimeError, 'verify ownership'):
+                service._enrolled_manual_identity(1)
+
+    def test_flatpak_invalid_enrollment_does_not_start_manual_sunshine(self):
+        with patch.object(flatpak_remote_login, 'in_flatpak', return_value=True), \
+             patch.object(flatpak_remote_login, 'enrollment', return_value={'reason': 'invalid_enrollment'}):
+            with self.assertRaisesRegex(RuntimeError, 'verify ownership'):
+                service._enrolled_manual_identity(1)
+
     def test_disabled_feature_keeps_authoritative_pairing_identity(self):
         from types import SimpleNamespace
         from monitorize.remote_login import settings

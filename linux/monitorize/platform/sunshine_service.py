@@ -848,9 +848,9 @@ def _enrolled_manual_identity(instance):
     from monitorize.platform import flatpak_remote_login
     from monitorize.platform.remote_login_identity import identity_paths
     if flatpak_remote_login.in_flatpak():
-        status = flatpak_remote_login.enrollment()
+        status = flatpak_remote_login.manual_identity_status()
         directory = Path('/var/lib/monitorize/remote-login') / str(os.getuid())
-        if status.get('success') is False and directory.exists():
+        if status.get('reason') == 'invalid_enrollment' or (status.get('success') is False and directory.exists()):
             raise RuntimeError("Could not verify ownership of the managed Sunshine identity. Check Remote Login status.")
         if status.get('profile_variant') != 'flatpak':
             if status.get('enrollment_enabled'):
