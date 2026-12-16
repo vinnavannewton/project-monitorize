@@ -45,6 +45,25 @@ class LayoutTests(unittest.TestCase):
         self.transaction.mode='primary';self.attach();self.transaction.stream(1,True)
         outputs={o['name']:o for o in self.layout.outputs()}
         self.assertTrue(outputs['eDP-1']['enabled']);self.assertEqual(outputs['Virtual-1']['priority'],1)
+
+    def test_dynamic_dbus_proxy_keeps_explicit_apply_signature(self):
+        mutter = self.mutter
+        wire_signatures = []
+
+        class DynamicMutter:
+            def __getattr__(self, name):
+                if name == '_native_adapter':
+                    return lambda: None
+                return getattr(mutter, name)
+
+            def ApplyMonitorsConfig(self, serial, method, groups, options, **kwargs):
+                wire_signatures.append(kwargs.get('signature'))
+                mutter.ApplyMonitorsConfig(serial, method, groups, options, **kwargs)
+
+        self.layout.interface = DynamicMutter()
+        self.attach()
+        self.transaction.stream(1, True)
+        self.assertEqual(wire_signatures, ['uua(iiduba(ssa{sv}))a{sv}'])
     def test_crash_journal_preserves_clone_group(self):
         extra=monitor('HDMI-1',scale=1.25);self.mutter.monitors.append(extra)
         self.mutter.logical[0][5].append(extra[0])

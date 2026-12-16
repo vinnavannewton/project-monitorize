@@ -356,7 +356,8 @@ class GnomeLayout:
 
     def _commit(self,build):
         interface=self._interface()
-        native=getattr(interface,'_native_adapter',False)
+        # dbus.Interface creates a method proxy for unknown instance attributes.
+        native=getattr(type(interface),'_native_adapter',False)
         dbus=None if native else __import__('dbus')
         for attempt in range(4):
             serial,outputs,groups,properties=self._read()
@@ -438,7 +439,7 @@ class GnomeLayout:
 
     def _set_power_save_mode(self, mode):
         interface = self._interface()
-        if getattr(interface, '_native_adapter', False):
+        if getattr(type(interface), '_native_adapter', False):
             interface.Set('org.gnome.Mutter.DisplayConfig', 'PowerSaveMode', int(mode), timeout=3)
         else:
             import dbus

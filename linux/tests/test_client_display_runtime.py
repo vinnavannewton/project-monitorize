@@ -402,6 +402,23 @@ class ClientDisplayLifecycleTest(ClientDisplayRuntimeTest):
         self.assertFalse(result['layout_changed'])
         self.assertEqual(guardian.command.call_count, 4)
 
+    def test_native_gnome_primary_applies_early_without_resetting_offsets(self):
+        from unittest.mock import Mock
+        from PyQt6.QtCore import QTimer
+        slot = self.runtime.slots[1]
+        slot.config.update(de='gnome', virtual_display_creator='native', display_behavior='primary')
+        self.assertTrue(self.runtime._validate_layout(slot.config))
+        slot.owner, slot.request_id = 'alice', 'one'
+        slot.requested = (2560, 1440, 60)
+        slot.deadline = QTimer()
+        self.runtime.guardian = Mock()
+        self.runtime._ready(slot, dict(name='Meta-0', node_id=75, offset_x=1920))
+        self.runtime.guardian.command.assert_any_call('stream', slot=1, active=True)
+        self.assertEqual(slot.target['offset_x'], 1920)
+        reply = self.exchange(self.request(operation='stream_ready'))
+        self.assertTrue(reply['ok'])
+        self.assertFalse(reply['layout_changed'])
+
     def test_native_gnome_first_frame_without_preparation_is_rejected(self):
         from unittest.mock import Mock
         slot = self.runtime.slots[1]

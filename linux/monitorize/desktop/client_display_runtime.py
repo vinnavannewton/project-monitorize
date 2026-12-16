@@ -249,10 +249,17 @@ class ClientDisplayRuntime(QObject):
         return True
 
     @staticmethod
-    def _native_virtual_only(config):
+    def _native_gnome(config):
         return (config.get('de') == 'gnome'
-                and config.get('virtual_display_creator', 'native') == 'native'
-                and config.get('display_behavior') == 'virtual_only')
+                and config.get('virtual_display_creator', 'native') == 'native')
+
+    @classmethod
+    def _native_virtual_only(cls, config):
+        return cls._native_gnome(config) and config.get('display_behavior') == 'virtual_only'
+
+    def _prepare_layout_before_capture(self, slot):
+        return (not slot.manual and self._native_gnome(slot.config)
+                and slot.config.get('display_behavior') in ('primary', 'virtual_only'))
 
     def _prepare_native_layout(self, slot, target=None):
         # The engine's first-frame callback holds an encoded packet while it
@@ -260,11 +267,12 @@ class ClientDisplayRuntime(QObject):
         # Do the native GNOME modeset before /launch or /resume binds capture.
         target = slot.target if target is None else target
         if not self.guardian or target.get('capture') != 'pipewire_node':
-            raise RuntimeError('Native GNOME virtual-only needs a guarded PipeWire target.')
+            raise RuntimeError('Native GNOME layout changes need a guarded PipeWire target.')
         if not slot.native_layout_prepared:
             self.guardian.command('stream', slot=slot.instance, active=True)
             slot.native_layout_prepared = True
-        target.update(offset_x=0, offset_y=0)
+        if self._native_virtual_only(slot.config):
+            target.update(offset_x=0, offset_y=0)
         if not slot.native_stream_ready and not (slot.deadline and slot.deadline.isActive()):
             if slot.deadline:
                 slot.deadline.deleteLater()
@@ -280,8 +288,11 @@ class ClientDisplayRuntime(QObject):
         if mode not in layout_modes(config.get('de')):
             self.error = 'This display behavior is unavailable for the current display server.'
             return False
-        if mode != 'extend' and config.get('de') == 'gnome' and config.get('virtual_display_creator', 'native') == 'native':
-            if mode != 'virtual_only' or instance != 1 or config.get('capture', 'auto') not in ('auto', 'pipewire_node'):
+        if mode != 'extend' and self._native_gnome(config):
+            if config.get('capture', 'auto') not in ('auto', 'pipewire_node'):
+                self.error = 'Native GNOME guarded layouts require PipeWire capture.'
+                return False
+            if mode == 'virtual_only' and instance != 1:
                 self.error = 'Native GNOME guarded mode currently supports one virtual-only PipeWire display.'
                 return False
         if mode != 'extend' and not guarded_holder_supported(config.get('de'), config.get('virtual_display_creator', 'native')):
@@ -563,7 +574,7 @@ class ClientDisplayRuntime(QObject):
             if slot.owner:
                 if slot.requested != mode:
                     raise ValueError('A display request is already active.')
-                if slot.target and self._native_virtual_only(slot.config):
+                if slot.target and self._prepare_layout_before_capture(slot):
                     self._prepare_native_layout(slot)
                 slot.request_id = rid
                 if slot.grace:
@@ -590,7 +601,7 @@ class ClientDisplayRuntime(QObject):
         elif operation == 'stream_started':
             if not slot.target:
                 raise ValueError('Display is not ready.')
-            if self._native_virtual_only(slot.config) and not slot.native_layout_prepared:
+            if self._prepare_layout_before_capture(slot) and not slot.native_layout_prepared:
                 self._prepare_native_layout(slot)
             if slot.grace:
                 slot.grace.stop()
@@ -600,8 +611,8 @@ class ClientDisplayRuntime(QObject):
         elif operation == 'stream_ready':
             if not slot.target:
                 raise ValueError('Display is not ready.')
-            native_only = self._native_virtual_only(slot.config)
-            if native_only:
+            layout_prepared_early = self._prepare_layout_before_capture(slot)
+            if layout_prepared_early:
                 if not slot.native_layout_prepared:
                     raise RuntimeError('Native GNOME layout was not prepared before capture.')
                 if slot.deadline:
@@ -620,11 +631,11 @@ class ClientDisplayRuntime(QObject):
                 except Exception:
                     pass
             slot.status = 'streaming'
-            self._reply(peer, layout_changed=bool(not native_only and self.guardian and slot.config.get('display_behavior', 'extend') != 'extend'))
+            self._reply(peer, layout_changed=bool(not layout_prepared_early and self.guardian and slot.config.get('display_behavior', 'extend') != 'extend'))
         elif operation == 'stream_stopped':
             if not slot.target:
                 raise ValueError('No active display.')
-            if self._native_virtual_only(slot.config):
+            if self._prepare_layout_before_capture(slot):
                 slot.native_layout_prepared = False
                 slot.native_stream_ready = False
                 if slot.deadline:
@@ -821,7 +832,7 @@ class ClientDisplayRuntime(QObject):
             except Exception:
                 pass
         slot.deadline.stop()
-        if self._native_virtual_only(slot.config):
+        if self._prepare_layout_before_capture(slot):
             self._prepare_native_layout(slot, target=target)
         slot.target = target
         slot.status = 'ready'
