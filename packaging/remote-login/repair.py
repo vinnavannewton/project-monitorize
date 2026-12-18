@@ -96,7 +96,7 @@ def snapshot_stage(source, target, uid, deployer):
                     raise ValueError('Source repair stage exceeds its size bound.')
     finally:
         os.close(descriptor)
-    deployer.validate_bundle(target)
+    deployer.validate_bundle(target, compositor_only=True)
     return target
 
 
@@ -137,7 +137,22 @@ def setup_lock():
         os.close(fd)
 
 
-def repair_source(stage, deployer):
+def enroll_source(uid):
+    import sys
+    sys.path.insert(0, '/usr/lib/monitorize-remote-login')
+    from monitorize.remote_login.enrollment import _groups, _no_engines, enable
+
+    _no_engines()
+    try:
+        _groups()
+    except RuntimeError:
+        response = json.loads(run([sys.executable, '-I', '/usr/libexec/monitorize/monitorize-system-setup', '--input']))
+        if response.get('success') is not True:
+            raise RuntimeError(response.get('message') or 'Could not configure input for Remote Login.')
+    return dict(enable(uid, desktop_backend='compositor'), action='enable-compositor')
+
+
+def repair_source(stage, deployer, *, enroll_uid=None):
     installer = deployer.Installer()
     relatives = [path.relative_to(stage).as_posix() for path in stage.rglob('*') if path.is_file()]
     installer.assert_unmanaged(relatives)
@@ -146,16 +161,32 @@ def repair_source(stage, deployer):
             raise ValueError('A service asset belongs to a package. Manage this file through its owning package: ' + relative)
     # Reuse the lifecycle receipt/masks to block reactivation, refuse connected
     # clients and preserve enrollment/identity while code is replaced.
-    prepare_upgrade()
+    if enroll_uid is None:
+        prepare_upgrade()
     try:
         with setup_lock():
+            if enroll_uid is not None and (Path('/etc/monitorize/remote-login.json').exists()
+                    or Path('/usr/libexec/monitorize/remote-login/entry.py').exists()
+                    or Path('/run/monitorize-vkms/primary.json').exists()):
+                raise RuntimeError('Remote Login host support appeared during setup. Refresh Settings and retry.')
             if run(['/usr/bin/systemctl', 'show', 'monitorize-remote-login.service', '--property=LoadState', '--value']) != 'not-found':
                 run(['/usr/bin/systemctl', 'stop', 'monitorize-remote-login.service'])
             backup = installer.install(stage)
+            if enroll_uid is not None:
+                try:
+                    return enroll_source(enroll_uid)
+                except Exception as error:
+                    from monitorize.remote_login.settings import SETTINGS, read_settings
+
+                    if SETTINGS.exists() and read_settings().enabled:
+                        return dict(success=False, configured=True, action='enable-compositor', message=str(error))
+                    installer.rollback(backup, failed_install=True)
+                    raise
     except Exception as error:
         if getattr(error, 'rollback_failed', False):
             raise RuntimeError(str(error) + '. Services remain paused; restore the backup before resuming.') from None
-        guard('--resume')
+        if enroll_uid is None:
+            guard('--resume')
         raise
     guard('--resume')
     return {'success': True, 'message': 'Remote-login service files repaired. Settings and pairing retained.',
@@ -167,6 +198,7 @@ def main():
     # Compatibility with existing source clients; package actions are rejected.
     parser.add_argument('--kind', choices=('source',), default='source', help=argparse.SUPPRESS)
     parser.add_argument('--input', required=True, type=Path)
+    parser.add_argument('--enable-compositor', action='store_true')
     args = parser.parse_args()
     try:
         raw_uid = os.environ.get('PKEXEC_UID', '')
@@ -177,9 +209,12 @@ def main():
             target = Path(temporary)
             deployer = load_deployer()
             stage = snapshot_stage(args.input, target / 'stage', uid, deployer)
-            result = repair_source(stage, deployer)
+            if args.enable_compositor:
+                result = repair_source(stage, deployer, enroll_uid=uid)
+            else:
+                result = repair_source(stage, deployer)
         print(json.dumps(result))
-        return 0
+        return 0 if result['success'] else 1
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         print(json.dumps({'success': False, 'message': str(error)}))
         return 1

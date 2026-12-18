@@ -242,6 +242,46 @@ def fallback_grant_path(uid):
     return Path('/run/monitorize/desktop-fallback')/(str(uid)+'.json')
 
 
+def compositor_enrollment_variant():
+    from monitorize.platform import flatpak_remote_login
+    from monitorize.remote_login.settings import SETTINGS, read_settings
+
+    if flatpak_remote_login.in_flatpak():
+        status = flatpak_remote_login.enrollment()
+        return ('flatpak' if status.get('enabled') is True and status.get('profile_variant') == 'flatpak'
+                and status.get('desktop_backend') == 'compositor' else None)
+    if not SETTINGS.exists():
+        return None
+    settings = read_settings()
+    if (settings.enabled and settings.uid == os.getuid() and settings.profile_variant == 'native'
+            and settings.desktop_backend == 'compositor'):
+        return 'native'
+    return None
+
+
+def compositor_desktop_ready(profile_variant):
+    """Read the root supervisor's seat and boot-engine gate on a private bus."""
+    import dbus
+    from dbus.mainloop import NULL_MAIN_LOOP
+    from monitorize.remote_login.dbus_service import INTERFACE, NAME, PATH
+
+    bus = None
+    try:
+        bus = dbus.SystemBus(private=True, mainloop=NULL_MAIN_LOOP)
+        owner = bus.get_name_owner(NAME)
+        if bus.get_unix_user(owner) != 0:
+            return False
+        proxy = bus.get_object(owner, PATH, introspect=False)
+        result = json.loads(proxy.get_dbus_method('CheckCompositorDesktop', INTERFACE)(timeout=2))
+        return (isinstance(result, dict) and result.get('ready') is True
+                and result.get('profile_variant') == profile_variant)
+    except (dbus.DBusException, ValueError, TypeError):
+        return False
+    finally:
+        if bus is not None:
+            bus.close()
+
+
 def _fallback_context():
     import subprocess
     boot=Path('/proc/sys/kernel/random/boot_id').read_text().strip()

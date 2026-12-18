@@ -52,6 +52,28 @@ class DrmTests(unittest.TestCase):
 
 
 class AuthenticatedOperationTests(unittest.TestCase):
+    def test_sleeping_gdm_connector_is_woken_and_verified_before_capture(self):
+        import json,os
+        uid=os.getuid()
+        environment=dict(XDG_SESSION_TYPE='wayland',XDG_RUNTIME_DIR='/run/user/'+str(uid),WAYLAND_DISPLAY='wayland-0')
+        target=dict(output_name='eDP-1',capture='kms',width=2560,height=1600,fps=59.94)
+        connector=Path('/sys/class/drm/card0-eDP-1')
+        result=SimpleNamespace(returncode=0,stdout=json.dumps(dict(pid=123,target=target)))
+        with patch('monitorize.remote_login.gdm_context.verify',return_value=environment), patch(
+            'monitorize.remote_login.gdm_context.socket_owner',return_value=123
+        ), patch.object(primary.subprocess,'run',return_value=result) as run, patch.object(
+            primary,'verify_drm',side_effect=[PermissionError(),connector,connector,connector]
+        ) as drm:
+            actual=primary.operation(SimpleNamespace(manager='gdm.service'),
+                                     dict(session='g1',greeter_uid=uid),'prepare',Mock(),Mock())
+        self.assertEqual(actual,target)
+        self.assertEqual(run.call_count,3)
+        wake_command=run.call_args_list[1].args[0]
+        self.assertEqual(wake_command[-2],'123')
+        self.assertEqual(json.loads(wake_command[-1]),target)
+        self.assertEqual(drm.call_args_list[1].kwargs,{'require_enabled':False})
+        self.assertEqual(drm.call_args.kwargs,{})
+
     def prepare(self,*,owner=123,peers=(123,123),response=None,name='eDP-1',canonical=None):
         import json,os
         uid=os.getuid();environment=dict(XDG_SESSION_TYPE='wayland',XDG_RUNTIME_DIR='/run/user/'+str(uid),WAYLAND_DISPLAY='wayland-0')

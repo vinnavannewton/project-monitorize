@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -92,7 +93,7 @@ class RepairTests(unittest.TestCase):
         original = json.dumps({'enabled': True, 'uid': os.getuid(), 'pairing': 'fixture'})
         settings.write_text(original)
         validate = fixture.module.validate_bundle
-        with patch.object(fixture.module, 'validate_bundle', side_effect=lambda stage: validate(stage, host_root=fixture.root)), \
+        with patch.object(fixture.module, 'validate_bundle', wraps=validate), \
              patch.object(fixture.module, 'package_owner', return_value=None):
             snapshot = self.helper.snapshot_stage(fixture.stage, self.root / 'snapshot', os.getuid(), fixture.module)
             backup = fixture.installer.install(snapshot)
@@ -125,6 +126,33 @@ class RepairTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'rolled back'):
                 self.helper.repair_source(stage, deployer)
         self.assertEqual([call.args for call in guard.call_args_list], [('--prepare', 'upgrade'), ('--resume',)])
+
+    def test_first_source_setup_rolls_back_files_if_enrollment_fails(self):
+        stage = self.root / 'stage'
+        stage.mkdir()
+        deployer = Mock()
+        deployer.Installer.return_value = Mock(spec=['assert_unmanaged', 'install', 'rollback'])
+        installer = deployer.Installer.return_value
+        with patch.object(self.helper, 'run', return_value='not-found'), \
+             patch.object(self.helper, 'setup_lock', return_value=nullcontext()), \
+             patch.object(self.helper.Path, 'exists', return_value=False), \
+             patch.object(self.helper, 'enroll_source', side_effect=RuntimeError('input setup failed')):
+            with self.assertRaisesRegex(RuntimeError, 'input setup failed'):
+                self.helper.repair_source(stage, deployer, enroll_uid=1000)
+        installer.rollback.assert_called_once_with(installer.install.return_value, failed_install=True)
+
+    def test_first_source_setup_configures_input_before_enrollment(self):
+        from monitorize.remote_login import enrollment
+
+        with patch.object(enrollment, '_no_engines'), \
+             patch.object(enrollment, '_groups', side_effect=RuntimeError('uinput missing')), \
+             patch.object(enrollment, 'enable', return_value={'success': True}) as enable, \
+             patch.object(self.helper, 'run', return_value='{"success": true}') as run, \
+             patch('sys.path', []):
+            result = self.helper.enroll_source(1000)
+        run.assert_called_once_with([sys.executable, '-I', '/usr/libexec/monitorize/monitorize-system-setup', '--input'])
+        enable.assert_called_once_with(1000, desktop_backend='compositor')
+        self.assertEqual(result, {'success': True, 'action': 'enable-compositor'})
 
     def test_failed_rollback_leaves_services_paused(self):
         stage = self.root / 'stage'

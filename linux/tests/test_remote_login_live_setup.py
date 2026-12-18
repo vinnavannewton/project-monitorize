@@ -15,6 +15,7 @@ class Backend:
     def preflight(self, uid): self.events.append('preflight')
     def context(self, uid): return self.session
     def existing(self, uid, session): return False
+    def verified_desktop_listener(self, uid, session): return False
     def snapshot(self, uid, session): return dict(units={},caps='',masks=[],lease=None)
     def configure(self, uid, journal):
         self.events.append('configure')
@@ -97,6 +98,21 @@ class LiveSetupTests(unittest.TestCase):
         result=self.run_setup()
         self.assertFalse(result['success']);self.assertTrue(result['configured'])
         self.assertFalse(result['partial'])
+
+    def test_same_session_generation_renewal_requires_a_verified_listener(self):
+        self.run_setup()
+        receipt=live.SetupReceipt(1000,root=self.root,owner_uid=os.getuid())
+        original=receipt.load()
+        self.backend.lease['generation']='f'*32
+        self.backend.existing=lambda *args:True
+        self.backend.verify_receipt=Mock(side_effect=PermissionError('Wrong generation'))
+        with self.assertRaisesRegex(PermissionError,'Wrong generation'):
+            self.run_setup()
+        self.assertEqual(receipt.load(),original)
+        self.backend.verified_desktop_listener=lambda *args:True
+        self.assertTrue(self.run_setup()['reused'])
+        self.assertEqual(receipt.load()['stage'],'complete')
+        self.assertEqual(receipt.load()['generation'],original['generation'])
 
     def test_verified_masks_are_unmasked_before_enable_and_remasked_after_rollback(self):
         from types import SimpleNamespace
@@ -188,8 +204,10 @@ class LiveSetupTests(unittest.TestCase):
         from unittest.mock import patch
         self.run_setup();receipt=live.SetupReceipt(1000,root=self.root,owner_uid=os.getuid())
         value=receipt.load();value['stage']='starting';receipt.save(value)
-        backend=Mock();backend.context.return_value='3'
-        backend.host.boot_output_status.return_value={**self.backend.lease,'boot_id':'boot-a'}
+        backend=Mock();backend.context.return_value='3';backend.boot_id='boot-a'
+        backend.owns_desktop_reservation.side_effect=lambda uid,session:live.InstalledBackend.owns_desktop_reservation(backend,uid,session)
+        backend.host.boot_output_status.return_value={**self.backend.lease,'boot_id':'boot-a',
+            'generation':'f'*32,'phase':'desktop','protected':True,'state':'reserved','owner_kind':'remote-login'}
         path=Mock();path.read_text.return_value='boot-a';path.__truediv__=Mock(return_value=path);path.exists.return_value=True
         with patch.object(live,'Path',return_value=path),patch.object(live,'SetupReceipt',return_value=receipt), \
              patch.object(live,'setup_lock',return_value=nullcontext()),patch.object(live,'InstalledBackend',return_value=backend):

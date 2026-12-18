@@ -104,7 +104,7 @@ def group_has_access(rows, owning_gid, gid):
     return bits & READ_WRITE == READ_WRITE
 
 
-def grant_rows(rows, gid, allowed_uids=()):
+def grant_rows(rows, gid, allowed_uids=(), *, named_uids=()):
     mask = next((bits for tag, _, bits in rows if tag == MASK), 7)
     result = []
     for tag, identifier, bits in rows:
@@ -115,6 +115,8 @@ def grant_rows(rows, gid, allowed_uids=()):
         if tag == USER and identifier in allowed_uids:
             bits |= READ_WRITE
         result.append((tag, identifier, bits))
+    existing_uids = {identifier for tag, identifier, _ in result if tag == USER}
+    result.extend((USER, uid, READ_WRITE) for uid in sorted(set(named_uids) - existing_uids))
     result.extend(((GROUP, gid, READ_WRITE), (MASK, None, mask | READ_WRITE)))
     return result
 
@@ -136,9 +138,9 @@ def set_acl(fd, rows):
         lib.acl_free(acl)
 
 
-def grant_fd(fd, gid, allowed_uids=()):
+def grant_fd(fd, gid, allowed_uids=(), *, named_uids=()):
     original = read_acl(fd=fd)
-    expected = grant_rows(original, gid, allowed_uids)
+    expected = grant_rows(original, gid, set(allowed_uids) | set(named_uids), named_uids=named_uids)
     if set(original) == set(expected):
         return False
     set_acl(fd, expected)
@@ -156,7 +158,7 @@ def device_group_ready(node, gid):
         return False
 
 
-def grant_device_access(target_uid=None):
+def grant_device_access(target_uid=None, *, flatpak=False):
     if os.geteuid() != 0:
         raise PermissionError('Input access repair requires administrator authorization.')
     group = grp.getgrnam('monitorize-input')
@@ -168,12 +170,12 @@ def grant_device_access(target_uid=None):
         os.close(lock)
         raise
     try:
-        return _grant_device_access(group, expected, target_uid)
+        return _grant_device_access(group, expected, target_uid, flatpak=flatpak)
     finally:
         os.close(lock)
 
 
-def _grant_device_access(group, expected, target_uid):
+def _grant_device_access(group, expected, target_uid, *, flatpak=False):
     fd = os.open('/dev/uinput', os.O_WRONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
         node = os.fstat(fd)
@@ -192,7 +194,19 @@ def _grant_device_access(group, expected, target_uid):
                         allowed.add(identifier)
                 except KeyError:
                     pass
-        changed = grant_fd(fd, group.gr_gid, allowed)
+        # A running Flatpak cannot inherit newly added supplementary groups.
+        # Keep the same access for enrolled accounts via their mapped UID.
+        named_uids = set()
+        if flatpak:
+            named_uids.update(allowed)
+            for username in group.gr_mem:
+                try:
+                    uid = pwd.getpwnam(username).pw_uid
+                except KeyError:
+                    continue
+                if uid > 0:
+                    named_uids.add(uid)
+        changed = grant_fd(fd, group.gr_gid, allowed, named_uids=named_uids)
         if not group_has_access(read_acl(fd=fd), node.st_gid, group.gr_gid):
             raise RuntimeError('Dedicated input access could not be verified.')
         current = os.stat('/dev/uinput', follow_symlinks=False)
@@ -205,9 +219,9 @@ def _grant_device_access(group, expected, target_uid):
 
 if __name__ == '__main__':
     try:
-        if len(sys.argv) != 1:
-            raise ValueError('This fixed input-access action accepts no arguments.')
-        grant_device_access()
+        if sys.argv[1:] not in ([], ['--flatpak']):
+            raise ValueError('Invalid input-access action.')
+        grant_device_access(flatpak=sys.argv[1:] == ['--flatpak'])
     except (OSError, ValueError, RuntimeError, KeyError) as error:
         print(str(error), file=sys.stderr)
         sys.exit(1)

@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 import re
 import shutil
 import tempfile
@@ -94,6 +95,31 @@ def _load_group(group: str, defaults: dict, bool_keys=()) -> dict:
     }
     settings.endGroup()
     return values
+
+
+def _startup_boot_id():
+    try:
+        return Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    except OSError:
+        return ''
+
+
+def save_startup_feedback(result):
+    if result.get('cancelled'):
+        return
+    boot_id = _startup_boot_id() if result.get('reboot_required') else ''
+    _save_group('startup_feedback', {
+        'error': '' if result.get('success') else str(result.get('message') or 'Startup setup failed.'),
+        'restart_boot_id': boot_id,
+    })
+
+
+def load_startup_feedback():
+    values = _load_group('startup_feedback', {'error': '', 'restart_boot_id': ''})
+    return {
+        'error': values['error'],
+        'restart_pending': bool(values['restart_boot_id'] and values['restart_boot_id'] == _startup_boot_id()),
+    }
 
 
 def save_general_settings(*, minimize_to_tray: bool | None = None,

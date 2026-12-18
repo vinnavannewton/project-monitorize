@@ -39,6 +39,21 @@ class HostReadinessTests(unittest.TestCase):
 
     def live(self):return host_readiness(self.root,owner_uid=os.getuid(),require_live=True)
 
+    def test_existing_display_compositor_requires_current_app_but_no_vkms(self):
+        self.assets()
+        supervisor = self.file('usr/lib/systemd/system/monitorize-remote-login.service',
+                               b'[Unit]\nAfter=monitorize-vkms-boot-display.service\n')
+        self.file('usr/libexec/monitorize/sunshine',b'\x7fELF MONITORIZE_CONTROL_PROTOCOL=1 MONITORIZE_STRICT_KMS_OUTPUT_MISSING')
+        def compositor():
+            return host_readiness(self.root,owner_uid=os.getuid(),requires_vkms=False)
+        self.assertFalse(compositor()['available'])
+        self.file('usr/lib/monitorize-remote-login/monitorize/remote_login/dbus_service.py',
+                  b'COMPOSITOR_DESKTOP_PROTOCOL = 1\n')
+        self.assertTrue(compositor()['available'])
+        self.assertEqual(self.result()['reason'],'host_missing')
+        supervisor.write_bytes(b'[Unit]\nRequires=monitorize-vkms-boot-display.service\n')
+        self.assertFalse(compositor()['available'])
+
     def test_live_capability_requires_matching_host_and_installed_app_action(self):
         self.assets();self.host()
         self.file('usr/libexec/monitorize/sunshine',b'\x7fELF\0MONITORIZE_CONTROL_PROTOCOL=1\0MONITORIZE_STRICT_KMS_OUTPUT_MISSING\0')

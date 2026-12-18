@@ -44,6 +44,7 @@ try:
     assert parent.poll(5) and parent.recv()=='ready'
     first=dbus.SessionBus(private=True,mainloop=NULL_MAIN_LOOP)
     interface=dbus.Interface(first.get_object(NAME,PATH,introspect=False),INTERFACE)
+    assert not json.loads(interface.CheckCompositorDesktop(timeout=3))['ready']
     result=json.loads(interface.AcquireDesktop(timeout=3));assert result['granted']
     token=result['generation']
     assert json.loads(interface.BootContext(timeout=3))['session']=='g1'

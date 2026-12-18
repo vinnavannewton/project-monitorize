@@ -28,11 +28,15 @@ def build_service(settings,bus):
     from .dbus_service import SystemTransport
     require_installed(__file__)
     # Fixed root-installed host package only; no checkout/environment import path.
-    sys.path.insert(0,'/usr/lib/monitorize-vkms')
-    from monitorize_vkms import boot_runtime, helper
-    from monitorize_vkms.boot_display import boot_output_status,return_to_greeter,reconnect_reserved,desktop_operation_installed,greeter_operation_installed
-    require_installed(helper.__file__)
-    require_installed(boot_runtime.__file__)
+    uses_vkms = getattr(settings,'requires_vkms',True)
+    compositor_desktop = getattr(settings,'desktop_backend','vkms') == 'compositor'
+    helper = None
+    if uses_vkms:
+        sys.path.insert(0,'/usr/lib/monitorize-vkms')
+        from monitorize_vkms import boot_runtime, helper
+        from monitorize_vkms.boot_display import boot_output_status,return_to_greeter,desktop_operation_installed,greeter_operation_installed
+        require_installed(helper.__file__)
+        require_installed(boot_runtime.__file__)
     transport=SystemTransport(bus)
     paths=identity_paths(settings.directory)
     def free():
@@ -40,11 +44,17 @@ def build_service(settings,bus):
             with acquire_identity_lock(paths,uid=settings.uid):return True
         except BlockingIOError:return False
     def reserved_output():
+        if compositor_desktop:return ''
         lease=boot_output_status(helper.STATE_DIRECTORY) or {}
         return lease.get('connector') or find_boot_output(require_enabled=False) or ('Virtual-0' if lease.get('protected') is True else None)
     # Publish listener identity without enabling capture. EnginePrepare activates
     # the output only for an authenticated launch, including after idle unplug.
-    store=DescriptorStore(settings,reserved_output,lambda uid,session:desktop_operation_installed(uid,session,'adopt'),session_environment=helper._active_session)
+    def prepare_desktop(*args):
+        if compositor_desktop:
+            raise PermissionError('This enrollment hands desktop capture to the compositor controller.')
+        return store.write(*args)
+    if not compositor_desktop:
+        store=DescriptorStore(settings,reserved_output,lambda uid,session:desktop_operation_installed(uid,session,'adopt'),session_environment=helper._active_session)
     def health(phase):
         from .health import read_health
         try:
@@ -55,10 +65,14 @@ def build_service(settings,bus):
             return read_health(settings.directory/f'runtime/{phase}-health.json',uid=settings.uid,pid=pid,
                 boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip())
         except Exception:return {}
-    units=EngineUnits(settings.uid,transport,free,store.write,health_probe=health)
+    units=EngineUnits(settings.uid,transport,free,prepare_desktop,health_probe=health)
     def prepare_boot():
         if units.running('desktop') or units.running('boot') or not free():
             raise RuntimeError('Previous engine has not exited.')
+        if not uses_vkms:
+            from .greeter_display import greeter_context
+            greeter_context(transport,isolate_uid=True)
+            return
         sessions=boot_runtime.local_sessions()
         boot_runtime.no_seat_owner(sessions, allow_greeter=True)
         lock=helper._acquire_lifecycle_lock()
@@ -77,12 +91,14 @@ def build_service(settings,bus):
         profile_variant=settings.profile_variant,
         journal=StopJournal(settings.uid,Path("/proc/sys/kernel/random/boot_id").read_text().strip()))
     service.model.enabled=settings.enabled
+    service.compositor_desktop=compositor_desktop
     from .live_setup import complete_for_session
     service.desktop_listening_observer=lambda session:complete_for_session(settings.uid,session)
     service.output_name=reserved_output
-    service.desktop_mirror_version=int(getattr(settings, 'manager', None) == 'lightdm.service')
+    service.desktop_mirror_version=int(not compositor_desktop and getattr(settings, 'manager', None) == 'lightdm.service')
 
     def boot_pause_cleanup():
+        if not getattr(settings,'create_login_virtual_display',False):return
         lease = boot_output_status(helper.STATE_DIRECTORY)
         if not lease or lease['phase'] != 'greeter' or lease['state'] == 'reserved':
             return
@@ -141,7 +157,7 @@ def build_service(settings,bus):
                 service.boot_owner_context=context
                 service.boot_generation=secrets.token_hex(16)
                 return dict(generation=service.boot_generation,session=context['session'],
-                            connected=(boot_output_status(helper.STATE_DIRECTORY) or {}).get('state')=='active')
+                            connected=uses_vkms and (boot_output_status(helper.STATE_DIRECTORY) or {}).get('state')=='active')
         finally:connection.close()
     service.boot_context=boot_context
     def greeter_display(sender,operation):
@@ -181,6 +197,7 @@ def build_service(settings,bus):
             if mode is not None:raise PermissionError('Client mode requests are desktop-only.')
             return greeter_display(sender,operation)
         if operation=='check':raise PermissionError('Invalid boot ownership token.')
+        if compositor_desktop:raise PermissionError('Compositor desktop capture belongs to the user controller.')
         from .engine_gate import EngineGate
         from .policy import session_target
         connection,transport,sessions=worker_context()
@@ -210,6 +227,7 @@ def build_service(settings,bus):
         finally:connection.close()
     service.engine_display=engine_display
     def remove_display(sender):
+        if compositor_desktop:raise PermissionError('Remove compositor displays through the desktop controller.')
         import time
         connection,transport,sessions=worker_context()
         try:

@@ -13,6 +13,7 @@ PROFILE_VARIANTS = {
     'native': Path('.config/monitorize/sunshine-1'),
     'flatpak': Path('.var/app/com.vinnavan.monitorize/config/monitorize/sunshine-1'),
 }
+DESKTOP_BACKENDS = ('vkms', 'compositor')
 
 
 def profile_path(home, variant='native'):
@@ -48,6 +49,11 @@ class Settings:
     create_login_virtual_display: bool = False
     display_idle_timeout_seconds: int = 20
     profile_variant: str = 'native'
+    desktop_backend: str = 'vkms'
+
+    @property
+    def requires_vkms(self):
+        return self.desktop_backend == 'vkms' or self.create_login_virtual_display
 
     @property
     def login_primary_display(self):return not self.create_login_virtual_display
@@ -88,6 +94,9 @@ def read_settings(path=SETTINGS,*,owner_uid=0,account_lookup=pwd.getpwuid):
         # Missing positive field migrates every legacy enrollment to physical capture.
         virtual=values.get('create_login_virtual_display',False)
         if type(virtual) is not bool:raise ValueError()
+        desktop_backend = values.get('desktop_backend', 'vkms')
+        if desktop_backend not in DESKTOP_BACKENDS:
+            raise ValueError()
         if 'login_primary_display' in values and type(values['login_primary_display']) is not bool:raise ValueError()
         encoder=values['encoder'];adapter=values['adapter'];profile=values['profile']
         if encoder not in ('software','vaapi','nvenc'):raise ValueError()
@@ -106,7 +115,8 @@ def read_settings(path=SETTINGS,*,owner_uid=0,account_lookup=pwd.getpwuid):
             adapter=values.get('reconnect_adapter','')
             if encoder not in ('software','vaapi','nvenc'):raise ValueError()
             if not isinstance(adapter,str) or (adapter and not re.fullmatch(r'/dev/dri/renderD[0-9]+',adapter)):raise ValueError()
-        return Settings(enabled,uid,gid,account.pw_name,account.pw_dir,profile,encoder,adapter,values['manager'],virtual,timeout,variant)
+        return Settings(enabled,uid,gid,account.pw_name,account.pw_dir,profile,encoder,adapter,
+                        values['manager'],virtual,timeout,variant,desktop_backend)
     except (OSError,ValueError,TypeError,KeyError):
         raise ValueError('Remote-login configuration is unsafe, unsupported or no longer matches its account.') from None
 

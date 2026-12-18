@@ -33,11 +33,13 @@ Item {
                     color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true
                 }
                 Text {
-                    text: "Plasma Login Manager and experimental SDDM/GDM Wayland adapters use a reserved 1920×1080 login display. Desktop settings are applied after login; compositor-specific limitations appear in diagnostics."
+                    text: "Monitorize streams the existing login-screen display by default. Creating a virtual display on the login screen requires Monitorize VKMS and a supported login manager."
                     color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true
                 }
                 Text {
-                    text: "Setup keeps pairing in protected system storage and enables remote login now and after future boots, without restarting your PC. Wi-Fi configuration is a separate step. Disabling releases ownership for ordinary desktop streaming."
+                    text: page.setupStatus.requested_desktop_backend === "compositor"
+                          ? "Setup keeps your pairing and takes effect after reboot. After signing in, Monitorize uses your desktop compositor."
+                          : "Setup keeps your pairing and enables remote login now and after future boots. Wi-Fi configuration is a separate step."
                     color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true
                 }
                 Text {

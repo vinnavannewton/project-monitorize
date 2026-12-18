@@ -846,7 +846,7 @@ def _enrolled_manual_identity(instance):
     if instance != 1:
         return None
     from monitorize.platform import flatpak_remote_login
-    from monitorize.platform.remote_login_identity import identity_paths
+    from monitorize.platform.remote_login_identity import compositor_desktop_ready, identity_paths
     if flatpak_remote_login.in_flatpak():
         status = flatpak_remote_login.manual_identity_status()
         directory = Path('/var/lib/monitorize/remote-login') / str(os.getuid())
@@ -856,8 +856,12 @@ def _enrolled_manual_identity(instance):
             if status.get('enrollment_enabled'):
                 raise RuntimeError("Remote Login is using the native Monitorize installation.")
             return None
-        if status.get('enabled') and not status.get('desktop_fallback_allowed'):
-            raise RuntimeError("Remote login owns instance 1. Use the Session page to start or stop it.")
+        if status.get('enabled'):
+            if status.get('desktop_backend') == 'compositor':
+                if not compositor_desktop_ready('flatpak'):
+                    raise RuntimeError('Waiting for Remote Login to release the login-screen stream.')
+            elif not status.get('desktop_fallback_allowed'):
+                raise RuntimeError("Remote login owns instance 1. Use the Session page to start or stop it.")
         return identity_paths(directory)
     from monitorize.remote_login.settings import SETTINGS, read_settings
     if not SETTINGS.exists():
@@ -871,7 +875,10 @@ def _enrolled_manual_identity(instance):
         return None
     if settings.enabled:
         from monitorize.platform.remote_login_identity import desktop_fallback_allowed
-        if not desktop_fallback_allowed(settings):
+        if getattr(settings, 'desktop_backend', 'vkms') == 'compositor':
+            if not compositor_desktop_ready('native'):
+                raise RuntimeError('Waiting for Remote Login to release the login-screen stream.')
+        elif not desktop_fallback_allowed(settings):
             raise RuntimeError("Remote login owns instance 1. Use the Session page to start or stop it.")
     # Disabling boot access does not resurrect the pre-enrollment pairing copy.
     return identity_paths(settings.directory)

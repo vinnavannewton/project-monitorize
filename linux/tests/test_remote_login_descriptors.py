@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from monitorize.remote_login.descriptors import DescriptorStore,read_descriptor
 
 
@@ -39,6 +39,16 @@ class DescriptorTests(unittest.TestCase):
                 'capture': 'kms', 'output_name': 'Virtual-4', 'wayland_display': 'wayland-99'})
         self.store._wayland_socket.assert_called_once_with(os.getuid(), 's1', '')
         self.adopt.assert_not_called()
+
+    def test_gnome_uses_verified_mutter_socket_instead_of_client_hint(self):
+        self.store.session_environment = lambda uid: ('s1', {
+            'XDG_SESSION_TYPE': 'wayland', 'XDG_CURRENT_DESKTOP': 'GNOME'})
+        with patch('monitorize.remote_login.gdm_context.desktop_wayland_socket', return_value='wayland-0') as verify:
+            result = self.store.write(self.caller, self.token, {
+                'capture': 'kms', 'output_name': 'Virtual-4', 'wayland_display': 'wayland-99'})
+            verify.assert_called_once_with(os.getuid(), 's1')
+        self.assertEqual(result['wayland_display'], 'wayland-0')
+        self.store._wayland_socket.assert_not_called()
 
     def test_cinnamon_handoff_passes_the_verified_session_to_the_runner(self):
         from monitorize.remote_login.runner import desktop_command

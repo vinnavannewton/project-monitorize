@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import errno
+import hashlib
+import importlib.util
+import io
 import json
 import os
 import socket
 import struct
 import subprocess
+import tarfile
 import tempfile
 import tomllib
 import unittest
@@ -65,6 +69,64 @@ class FlatpakManifestParityTests(unittest.TestCase):
 
 
 class FlatpakHostSetupCommandTests(unittest.TestCase):
+    def test_clean_flatpak_installs_bundled_boot_support_in_one_authorized_call(self):
+        from monitorize.platform import flatpak_remote_login
+
+        choice = dict(success=True, available=True, live_available=True, supported=True,
+                      install_bundled=True, requested_desktop_backend='compositor')
+        missing = dict(success=False, message=flatpak_remote_login.INSTALL_MESSAGE)
+        with patch.object(flatpak_remote_login, '_boot_bundle_entry', return_value='/bundle/bootstrap.py'), \
+             patch.object(flatpak_remote_login, '_invoke', side_effect=[missing, missing, choice]) as invoke:
+            status = flatpak_remote_login.setup_status(desktop_backend='compositor')
+            self.assertTrue(status['install_bundled'])
+            self.assertEqual(invoke.call_args.kwargs['entry'], '/bundle/bootstrap.py')
+        result = subprocess.CompletedProcess([], 0, json.dumps(dict(success=True,
+            action='enable-compositor-flatpak', reboot_required=True)), '')
+        with patch.object(system_setup, '_is_flatpak', return_value=True), \
+             patch.object(system_setup, 'remote_login_setup_status', return_value=status), \
+             patch.object(system_setup, 'prepare_current_remote_login_profile'), \
+             patch.object(system_setup, 'flatpak_setup_command',
+                          return_value=(['authorized-bundle'], None)) as command, \
+             patch.object(system_setup, 'run_authorized', return_value=result) as authorize:
+            self.assertTrue(system_setup.apply_remote_login_setup(True)['success'])
+            command.assert_called_once_with(['--install-boot-support'])
+            authorize.assert_called_once()
+
+    def test_clean_flatpak_uses_bundled_controller_until_host_entry_exists(self):
+        from monitorize.platform import flatpak_remote_login
+
+        with tempfile.TemporaryDirectory() as temporary:
+            info = Path(temporary) / '.flatpak-info'
+            info.write_text('[Application]\nname=com.vinnavan.monitorize\n[Instance]\narch=x86_64\nbranch=master\n')
+            missing = dict(success=False, message=flatpak_remote_login.INSTALL_MESSAGE)
+            with patch.object(flatpak_remote_login, 'INFO', info), \
+                 patch.object(flatpak_remote_login, '_boot_bundle_entry', return_value='/bundle/bootstrap.py'), \
+                 patch.object(flatpak_remote_login, '_invoke', side_effect=[missing, {'success':True}]) as invoke:
+                self.assertTrue(flatpak_remote_login.controller_request('enable')['success'])
+                self.assertEqual(invoke.call_args.args, ('setup-controller','enable','x86_64','master'))
+                self.assertEqual(invoke.call_args.kwargs['entry'], '/bundle/bootstrap.py')
+
+    def test_boot_archive_rejects_corruption_and_path_traversal(self):
+        path = ROOT / 'packaging/flatpak/remote-login-bootstrap.py'
+        spec = importlib.util.spec_from_file_location('flatpak_bootstrap_test', path)
+        bootstrap = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bootstrap)
+        with tempfile.TemporaryDirectory() as temporary:
+            assets = Path(temporary)
+            target = assets / 'stage'
+            target.mkdir()
+            archive = assets / 'remote-login.tar.gz'
+            with tarfile.open(archive, 'w:gz') as payload:
+                member = tarfile.TarInfo('../outside')
+                member.size = 3
+                payload.addfile(member, io.BytesIO(b'bad'))
+            with self.assertRaisesRegex(ValueError, 'checksum mismatch'):
+                bootstrap.unpack(assets, target, '0' * 64)
+            checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+            with self.assertRaisesRegex(ValueError, 'archive member'):
+                bootstrap.unpack(assets, target, checksum)
+            self.assertFalse((assets / 'outside').exists())
+
     def test_app_path_resolution_and_pkexec_command_construction(self):
         with tempfile.TemporaryDirectory() as tmp:
             info = Path(tmp) / ".flatpak-info"
@@ -1111,6 +1173,8 @@ class KmsBridgeWireProtocolTests(unittest.TestCase):
             real_open = os.open
             real_stat = Path.stat
 
+            (assets / "boot_stage_probe.py").write_text("value = 1\n")
+
             def run_helper(argv):
                 def fake_open(path, flags, *args, **kwargs):
                     if str(path) == "/run/monitorize-system-setup.lock":
@@ -1125,9 +1189,18 @@ class KmsBridgeWireProtocolTests(unittest.TestCase):
                     return real_stat(self_path, *args, **kwargs)
 
                 def patched_load(adir, name):
+                    if name == "remote-login-bootstrap":
+                        def install(adir, uid, *, configure_input):
+                            spec = importlib.util.spec_from_file_location("boot_stage_probe", adir / "boot_stage_probe.py")
+                            module = importlib.util.module_from_spec(spec)
+                            spec.loader.exec_module(module)
+                            self.assertEqual(module.value, 1)
+                            self.assertFalse((adir / "__pycache__").exists())
+                            return {"success": True}
+                        return SimpleNamespace(install=install)
                     loaded = orig_load(adir, name)
                     if name == "input_access":
-                        loaded.grant_device_access = lambda uid=None: True
+                        loaded.grant_device_access = lambda uid=None, *, flatpak=False: True
                         loaded.device_group_ready = lambda node, gid: True
                     elif name == "setup_state":
                         loaded.RECEIPTS = receipt_dir
@@ -1161,6 +1234,7 @@ class KmsBridgeWireProtocolTests(unittest.TestCase):
                         patch.object(mod.os, "open", side_effect=fake_open),
                         patch.object(Path, "stat", fake_stat),
                         patch.dict(os.environ, {"PKEXEC_UID": str(me.pw_uid)}, clear=False),
+                        patch.object(sys, "dont_write_bytecode", False),
                         patch.object(sys, "argv", ["monitorize-flatpak-host-setup", "--assets-dir", str(assets), *argv]),
                         redirect_stdout(buf),
                     ):
@@ -1168,6 +1242,8 @@ class KmsBridgeWireProtocolTests(unittest.TestCase):
                     rc = mod.main()
                 return rc, buf.getvalue()
 
+            rc, out = run_helper(["--install-boot-support"])
+            self.assertEqual(rc, 0, out)
             req_id = "0123456789abcdef0123456789abcdef"
             rc, out = run_helper(["--input", "--firewall", "--firewall-zone", "FedoraWorkstation", "--kms-bridge", "--request-id", req_id])
             self.assertEqual(rc, 0, out)

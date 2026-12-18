@@ -3,24 +3,37 @@
 ## Current installation workflow
 
 Native Arch/RPM/DEB packages include the remote-login service assets and private
-setup helper. Install compatible `monitorize-vkms` host support separately, then
-enable **Settings → Start Monitorize after login → Also start at boot**.
+setup helper. Select **Compositor** and enable **Settings → Start Monitorize after
+login → Also start at boot** to stream an existing login-screen display. After
+sign-in and reconnect, Monitorize uses your desktop's compositor with the same
+Moonlight pairing. Existing-display setup starts the supervisor immediately
+so it can authorize desktop streaming in the current session. Restart to
+use login-screen streaming.
+
+Install the separate `monitorize-vkms` companion when you choose the VKMS
+desktop backend or enable **Create virtual display at login** on a supported
+greeter. Disable the current enrollment before changing the desktop backend.
 
 ### Flatpak host support
 
-The Flatpak can control the same host services as the native application. The
-login screen needs a host-native Sunshine executable and systemd services.
-Install [monitorize-vkms](https://github.com/vinnavannewton/monitorize-vkms)
-separately. A matching native Monitorize package provides the host files. For a
-source-managed host, stage just the service, its setup helper, and the native
-Sunshine engine and assets. The desktop application stays in the Flatpak.
+The Flatpak includes the boot service and its host Sunshine engine. Select
+**Compositor**, then **Start at login screen** and approve the setup prompt.
+Monitorize installs its bundled host files and enables them for the next boot.
+Installation uses files already in the Flatpak. It needs a systemd host,
+Python D-Bus and PyGObject, and a supported display manager. If a native
+package already owns the host files, use that package to update them.
+
+For a source build, the same startup option can stage and install the engine
+built for that machine. The explicit staging command is also available.
 
 ```sh
-python3 scripts/stage-remote-login.py --for-flatpak \
+python3 scripts/stage-remote-login.py --for-flatpak --compositor-only \
     --sunshine /path/to/native/sunshine --assets /path/to/native/assets
 ```
 
-Use the printed installation command. The stager checks that Sunshine runs
+Use the printed installation command. Omit `--compositor-only` when preparing
+for a VKMS setup and install the [VKMS companion](https://github.com/vinnavannewton/monitorize-vkms)
+separately. The stager checks that Sunshine runs
 with host libraries and leaves service activation to the Flatpak's startup
 settings. Use a native Monitorize Sunshine build for the target Linux
 distribution. Package-managed host files must be updated through their
@@ -40,6 +53,10 @@ If service assets are missing or incompatible, Settings offers graphical repair:
   selected built engine and service files, asks for Polkit authorization, safely
   pauses idle hosting, installs with backups and restores the previous service
   state. A pending startup toggle is retried after successful source repair.
+  A fresh source installation can select **Start at login screen** directly.
+  The same authorization installs the compositor-mode boot files and prepares
+  input access if needed. When enrollment fails before boot is enabled,
+  the newly installed files are rolled back.
 
 Native packages retain their package-manager-owned service files. Settings does
 not provide a package reinstall button or file picker and never runs package

@@ -43,14 +43,17 @@ retry=root.findChild(QObject,'systemSetupAuthorizeButton')
 assert retry and retry.property('enabled')
 QMetaObject.invokeMethod(retry,'clicked');app.processEvents()
 assert backend.starts==[(False,True)],backend.starts
-backend.systemSetupFinished.emit(dict(success=True,message='Firewalld allows Monitorize in home.',logout_required=False))
+backend.systemSetupFinished.emit(dict(success=True,actions={'firewall':{'success':True,'message':'Firewall verified'}}))
 app.processEvents()
 assert not completed and backend.decided==0,'Completion closed before acknowledgement'
 assert page.property('statusSucceeded')
 assert 'Log out' in page.property('statusMessage'),'Partial retry lost pending logout notice'
 done=root.findChild(QObject,'systemSetupDoneButton')
-assert done and not done.property('visible')
-QMetaObject.invokeMethod(page,'completeSetup');app.processEvents()
+assert done and done.property('visible')
+assert root.findChild(QObject,'systemSetupCompletedBanner').property('visible')
+assert root.findChild(QObject,'systemSetupInputCheck').property('checked')
+assert root.findChild(QObject,'systemSetupFirewallCheck').property('checked')
+QMetaObject.invokeMethod(done,'clicked');app.processEvents()
 assert completed==[True] and backend.decided==1
 engine.deleteLater();app.processEvents()
 '''
@@ -69,6 +72,12 @@ page.setProperty('applying',True)
 backend.systemSetupFinished.emit(dict(success=True,message='Firewall rules configured',actions={'firewall':dict(success=True,message='Firewall rules configured')}))
 QTimer.singleShot(650,app.quit)
 app.exec()
+assert completed==[] and backend.decided==0,'Completion must wait for Done'
+assert root.findChild(QObject,'systemSetupCompletedBanner').property('visible')
+assert root.findChild(QObject,'systemSetupFirewallCheck').property('checked')
+assert not root.findChild(QObject,'kmsBridgeCheck').property('checked')
+QMetaObject.invokeMethod(root.findChild(QObject,'systemSetupDoneButton'),'clicked')
+app.processEvents()
 assert completed==[True] and backend.decided==1,(completed,backend.decided)
 assert summaries==[1],summaries
 """.replace('ACTIVATION',str(activation))
@@ -207,7 +216,7 @@ backend.systemSetupFinished.emit(outcome)
 app.processEvents()
 assert page.property('statusSucceeded')
 assert page.property('logoutRequired')
-assert not bridge.property('checked')
+assert bridge.property('checked')
 assert 'Log out to enable KMS capture' in page.property('statusMessage')
 """
         env = dict(os.environ, QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software')
@@ -231,7 +240,9 @@ backend.status=dict(available=True,busy=False,interrupted=False,request_succeede
 QMetaObject.invokeMethod(page,'refreshStatus');app.processEvents()
 assert not page.property('helperBusy')
 assert page.property('statusSucceeded'), 'A completed firewall-only selection was not recovered'
-assert not root.findChild(QObject,'systemSetupDoneButton').property('visible')
+assert root.findChild(QObject,'systemSetupDoneButton').property('visible')
+assert root.findChild(QObject,'systemSetupFirewallCheck').property('checked')
+assert not root.findChild(QObject,'systemSetupInputCheck').property('checked')
 backend.status['interrupted']=True
 QMetaObject.invokeMethod(page,'refreshStatus');app.processEvents()
 assert not page.property('statusSucceeded'), 'Interrupted work was shown as complete'

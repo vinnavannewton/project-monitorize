@@ -56,7 +56,12 @@ class DescriptorStore:
             values.pop('wayland_display', None)
             if environment.get('XDG_SESSION_TYPE') == 'wayland':
                 values.pop('display', None)
-                socket_name = self._wayland_socket(caller['uid'], actual, environment.get('WAYLAND_DISPLAY', ''))
+                if context['desktop'] == 'GNOME':
+                    from .gdm_context import desktop_wayland_socket
+
+                    socket_name = desktop_wayland_socket(caller['uid'], actual)
+                else:
+                    socket_name = self._wayland_socket(caller['uid'], actual, environment.get('WAYLAND_DISPLAY', ''))
                 context.update(session_type='wayland', wayland_display=socket_name)
             values.update(context)
         if 'mirror_output' in values and (

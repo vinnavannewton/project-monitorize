@@ -66,9 +66,12 @@ desktop display settings; the new cleanup action does not manage stock outputs.
 The app uses the host VKMS D-Bus service for up to two independently configured displays. Upgrade the host package and reboot after an older single-display installation.
 
 For **Also start at boot (login screen)**, this package includes the system service
-bundle and privileged setup helper. Install compatible monitorize-vkms host support,
-select **Start Monitorize after login**, then enable the boot option and authorize
-setup. If the checkbox is disabled, expand its options to see the exact prerequisite
+bundle and privileged setup helper. With **Compositor** selected, a supported login
+screen can use an existing display and hand off to compositor capture after sign-in
+without the VKMS companion. Install compatible monitorize-vkms host support if you
+want a VKMS desktop or a virtual display on the login screen. Select **Start Monitorize
+after login**, enable the boot option and authorize setup. If the checkbox is disabled,
+expand its options to see the exact prerequisite
 and use **Refresh startup status** after repairing it. Missing Monitorize assets
 require a package reinstall/upgrade; source staging scripts are not needed.
 See [remote-login setup](../remote-login/README.md#current-installation-workflow).

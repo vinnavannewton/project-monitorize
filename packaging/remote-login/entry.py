@@ -13,11 +13,14 @@ if sys.argv[1:2] == ['--terminal']:
             raise SystemExit('Use Monitorize terminal authorization.')
         helper = '/usr/libexec/monitorize/monitorize-system-setup'
         os.execv(helper, [helper, *sys.argv[1:]])
-elif sys.argv[1:] in (['setup-status'], ['setup-enrollment']):
+elif sys.argv[1:] in (['setup-status'], ['setup-status-compositor'], ['setup-enrollment']):
     import json
     from monitorize.remote_login import setup_status
 
     def main():
+        if sys.argv[1] == 'setup-status-compositor':
+            print(json.dumps(setup_status.status(requested_desktop_backend='compositor')))
+            return
         probe = setup_status.status if sys.argv[1] == 'setup-status' else setup_status.enrollment
         print(json.dumps(probe()))
 elif len(sys.argv) == 5 and sys.argv[1] == 'setup-controller':
@@ -39,6 +42,7 @@ elif sys.argv[1:]==['boot']:
 elif sys.argv[1:]==['desktop']:
     from monitorize.remote_login.runner import desktop_main as main
 elif sys.argv[1:] in (['setup-enable'],['setup-enable-live'],['setup-enable-flatpak'],['setup-enable-live-flatpak'],
+                     ['setup-enable-compositor'],['setup-enable-compositor-flatpak'],
                      ['setup-switch-profile-flatpak'],['setup-switch-profile-native'],
                      ['setup-disable'],['setup-recover'],['setup-recover-disable'],['setup-recover-host'],
                      ['setup-restart-host'],['setup-remove'],['setup-fallback'],['setup-primary-on'],

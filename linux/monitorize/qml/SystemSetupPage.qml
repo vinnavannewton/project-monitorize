@@ -24,11 +24,20 @@ Item {
     property bool kmsBridgeLogoutRequired: false
     readonly property bool logoutRequired: inputLogoutRequired || kmsBridgeLogoutRequired
     property var completedActions: ({})
+    property bool inputRequested: true
+    property bool firewallRequested: true
+    property bool kmsBridgeRequested: false
     property var firewallScope: ({checking: true, zones: []})
     property var selectedZones: []
     property bool scopeLoaded: false
     property bool scopeInitialized: false
     property bool waitingForScope: false
+    property bool progressPending: false
+    property int setupActions: 0
+    property int finishedActions: 0
+    property bool hostStarted: false
+    property string runningAction: ""
+    readonly property bool showProgress: applying || helperBusy || waitingForScope
     signal setupCompleted()
     signal cancellationRequested()
 
@@ -47,9 +56,9 @@ Item {
         page.kmsBridgeReady = status["kms_bridge_ready"] === true
         page.kmsBridgeLogoutRequired = page.isFlatpak && status["kms_bridge_code"] === "logout_required"
         page.kmsBridgeMessage = status["kms_bridge_message"] || "Installs the small host KMS helper so zero-copy KMS capture works inside Flatpak."
-        inputCheck.checked = !page.completedActions["input"] || (!status["input_ready"] && !page.inputLogoutRequired)
-        firewallCheck.checked = !page.completedActions["firewall"] || status["firewall_scope_current"] === false
-        if (!page.isFlatpak || page.kmsBridgeLogoutRequired) kmsBridgeCheck.checked = false
+        page.inputRequested = !page.completedActions["input"] || (!status["input_ready"] && !page.inputLogoutRequired)
+        page.firewallRequested = !page.completedActions["firewall"] || status["firewall_scope_current"] === false
+        if (!page.isFlatpak || page.kmsBridgeLogoutRequired) page.kmsBridgeRequested = false
         if (!setupAvailable) page.statusMessage = status["message"] || "System setup prerequisites need repair."
         else if (page.helperBusy) page.statusMessage = "System setup is still running. Waiting for its verified result…"
         else if (status["interrupted"]) page.statusMessage = status["message"] || "Previous setup was interrupted. Completed steps were recovered; retry verifies any unfinished steps."
@@ -89,12 +98,12 @@ Item {
             waitingForScope = false
             statusSucceeded = scope["scope_current"] === true
             if (!statusSucceeded) {
-                firewallCheck.checked = true
+                page.firewallRequested = true
                 statusMessage = scope["message"] || "Firewall access could not be verified. Review network selection and retry."
             }
         } else if (!page.helperBusy && !page.helperInterrupted && scope["scope_current"] === false && completedActions["firewall"]) {
             statusSucceeded = false
-            firewallCheck.checked = true
+            page.firewallRequested = true
             statusMessage = scope["message"] || "Review firewall network access."
         }
     }
@@ -108,10 +117,29 @@ Item {
         running: page.helperBusy && !page.applying
         onTriggered: page.refreshStatus()
     }
+    Timer {
+        interval: 500
+        repeat: true
+        running: (page.applying || page.helperBusy) && typeof backend.refreshSystemSetupProgress === "function"
+        onTriggered: {
+            if (!page.progressPending) {
+                page.progressPending = true
+                backend.refreshSystemSetupProgress()
+            }
+        }
+    }
     Connections {
         target: backend
         ignoreUnknownSignals: true
         function onFirewallScopeReady(scope) { page.receiveScope(scope) }
+        function onSystemSetupProgressReady(progress) {
+            page.progressPending = false
+            if ((!page.applying && !page.helperBusy) || !progress["total"]) return
+            page.hostStarted = true
+            page.setupActions = progress["total"]
+            page.finishedActions = progress["finished"]
+            page.runningAction = progress["current"]
+        }
         function onSystemSetupFinished(result) {
             if (!page.applying) return
             page.applying = false
@@ -120,13 +148,17 @@ Item {
             page.statusFailed = !page.statusSucceeded
             let completed = Object.assign({}, page.completedActions)
             let actions = result["actions"] || ({})
+            if (Object.keys(actions).length) {
+                page.hostStarted = true
+                page.finishedActions = Object.keys(actions).length
+            }
             for (let name in actions) {
                 if (actions[name]["success"] === true) completed[name] = actions[name]["message"] || "Completed"
             }
             page.completedActions = completed
-            if (actions["input"] && actions["input"]["success"] === true) inputCheck.checked = false
-            if (actions["firewall"] && actions["firewall"]["success"] === true) firewallCheck.checked = false
-            if (actions["kms_bridge"] && actions["kms_bridge"]["success"] === true) kmsBridgeCheck.checked = false
+            if (actions["input"] && actions["input"]["success"] === true) page.inputRequested = false
+            if (actions["firewall"] && actions["firewall"]["success"] === true) page.firewallRequested = false
+            if (actions["kms_bridge"] && actions["kms_bridge"]["success"] === true) page.kmsBridgeRequested = false
             let status = backend.getSystemSetupStatus()
             page.inputLogoutRequired = status["logout_required"] === true
             page.inputReady = status["input_ready"] === true
@@ -142,7 +174,7 @@ Item {
                 page.completedActions = completed
                 page.statusSucceeded = false
                 page.statusFailed = true
-                kmsBridgeCheck.checked = true
+                page.kmsBridgeRequested = true
             }
             if (actions["firewall"] && actions["firewall"]["success"] === true) {
                 if (status["firewall_scope_checking"]) {
@@ -150,13 +182,13 @@ Item {
                     page.statusSucceeded = false
                 } else if (status["firewall_scope_current"] === false) {
                     page.statusSucceeded = false
-                    firewallCheck.checked = true
+                    page.firewallRequested = true
                 }
             }
             if (actions["input"] && actions["input"]["success"] === true && !page.inputReady && !page.inputLogoutRequired) {
                 page.statusSucceeded = false
                 page.waitingForScope = false
-                inputCheck.checked = true
+                page.inputRequested = true
             }
             page.statusMessage = result["message"] || "System setup failed."
             if (Object.keys(actions).length) {
@@ -191,12 +223,6 @@ Item {
         configurationSaved()
         setupCompleted()
     }
-    Timer {
-        interval: 300
-        running: page.firstRun && page.statusSucceeded && !page.completionSent
-        onTriggered: page.completeSetup()
-    }
-
     ColumnLayout {
         anchors.fill: parent
         spacing: 16
@@ -223,11 +249,33 @@ Item {
         }
 
         Text {
+            visible: !page.statusSucceeded
             text: "Choose the changes to authorize. You may be asked for your administrator password."
             color: theme.textSecondary
             font.pixelSize: 13
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
+        }
+
+        Rectangle {
+            objectName: "systemSetupCompletedBanner"
+            visible: page.statusSucceeded
+            Layout.fillWidth: true
+            implicitHeight: completionLabel.implicitHeight + 20
+            radius: theme.controlRadius
+            color: Qt.rgba(theme.successText.r, theme.successText.g, theme.successText.b, 0.12)
+            border.color: theme.successText
+
+            Text {
+                id: completionLabel
+                anchors.fill: parent
+                anchors.margins: 10
+                text: "✓  Setup completed"
+                color: theme.successText
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
+                wrapMode: Text.WordWrap
+            }
         }
 
         Rectangle {
@@ -246,8 +294,12 @@ Item {
 
                 CustomCheckBox {
                     id: inputCheck
-                    checked: true
-                    text: page.inputReady ? "Recheck input permissions" : "Enable touch and input"
+                    objectName: "systemSetupInputCheck"
+                    checked: page.statusSucceeded ? page.inputReady || page.inputLogoutRequired : page.inputRequested
+                    keepCheckedBlue: page.statusSucceeded
+                    text: page.statusSucceeded ? "Touch and input"
+                                               : page.inputReady ? "Recheck input permissions" : "Enable touch and input"
+                    onToggled: page.inputRequested = checked
                     Layout.fillWidth: true
                 }
 
@@ -264,12 +316,16 @@ Item {
 
                 CustomCheckBox {
                     id: firewallCheck
-                    checked: true
-                    text: "Allow Moonlight through the firewall"
+                    objectName: "systemSetupFirewallCheck"
+                    checked: page.statusSucceeded ? !!page.completedActions["firewall"] : page.firewallRequested
+                    keepCheckedBlue: page.statusSucceeded
+                    text: page.statusSucceeded ? "Moonlight firewall access" : "Allow Moonlight through the firewall"
+                    onToggled: page.firewallRequested = checked
                     Layout.fillWidth: true
                 }
 
                 Text {
+                    visible: !page.statusSucceeded
                     text: "Choose the firewalld networks that may receive streaming and discovery traffic. UFW permissions apply to all networks. Network changes are checked automatically."
                     color: theme.cardTextMuted
                     font.pixelSize: 11
@@ -284,7 +340,7 @@ Item {
                     Layout.fillWidth: true
                 }
                 Repeater {
-                    model: firewallCheck.checked && page.firewallScope["running"] ? page.firewallScope["zones"] : []
+                    model: !page.statusSucceeded && firewallCheck.checked && page.firewallScope["running"] ? page.firewallScope["zones"] : []
                     delegate: CustomCheckBox {
                         required property var modelData
                         objectName: "firewallZone_" + modelData.name
@@ -321,8 +377,11 @@ Item {
                     id: kmsBridgeCheck
                     objectName: "kmsBridgeCheck"
                     visible: page.isFlatpak
-                    checked: false
-                    text: page.kmsBridgeReady ? "Reinstall KMS capture bridge (optional)" : "Enable KMS capture bridge (optional)"
+                    checked: page.statusSucceeded ? page.kmsBridgeReady || page.kmsBridgeLogoutRequired : page.kmsBridgeRequested
+                    keepCheckedBlue: page.statusSucceeded
+                    text: page.statusSucceeded ? "KMS capture bridge (optional)"
+                                               : page.kmsBridgeReady ? "Reinstall KMS capture bridge (optional)" : "Enable KMS capture bridge (optional)"
+                    onToggled: page.kmsBridgeRequested = checked
                     Layout.fillWidth: true
                 }
 
@@ -354,8 +413,8 @@ Item {
             background: null
             text: page.statusMessage
             textFormat: TextEdit.PlainText
-            visible: statusMessage.length > 0 && !(page.firstRun && page.statusSucceeded)
-            color: page.statusFailed ? theme.errorText : statusSucceeded ? theme.successText : theme.textSecondary
+            visible: statusMessage.length > 0
+            color: page.statusFailed ? theme.errorText : theme.textSecondary
             font.pixelSize: 12
             wrapMode: TextEdit.Wrap
             Layout.fillWidth: true
@@ -381,9 +440,24 @@ Item {
     }
     }
 
+        Label {
+            visible: page.showProgress && !page.statusSucceeded
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: page.waitingForScope ? "Verifying firewall access…" :
+                  !page.hostStarted ? "Waiting for administrator approval…" :
+                  page.runningAction === "input" ? "Configuring touch and input…" :
+                  page.runningAction === "firewall" ? "Configuring firewall access…" :
+                  page.runningAction === "kms_bridge" ? "Installing the KMS capture bridge…" :
+                  "Applying system settings…"
+        }
+
         ProgressBar {
-            visible: page.applying || page.helperBusy || page.waitingForScope
-            indeterminate: visible
+            visible: page.showProgress
+            from: 0
+            to: page.setupActions + 2
+            value: page.waitingForScope ? to - 1 :
+                   page.hostStarted ? 1 + page.finishedActions : 0
             Layout.fillWidth: true
         }
 
@@ -414,6 +488,11 @@ Item {
                           (page.scopeLoaded && page.firewallScope["available"] === true &&
                            (!page.firewallScope["running"] || page.selectedZones.length > 0)))
                 onClicked: {
+                    page.setupActions = Number(inputCheck.checked) + Number(firewallCheck.checked)
+                                        + Number(page.isFlatpak && kmsBridgeCheck.checked)
+                    page.finishedActions = 0
+                    page.hostStarted = false
+                    page.runningAction = ""
                     applying = true
                     if (typeof backend.startScopedSystemSetup === "function") {
                         if (page.isFlatpak)
@@ -426,7 +505,7 @@ Item {
             CustomButton {
                 objectName: "systemSetupDoneButton"
                 text: "Done"
-                visible: page.statusSucceeded && !page.firstRun
+                visible: page.statusSucceeded
                 onClicked: {
                     if (page.statusSucceeded && page.firstRun) {
                         page.completeSetup()

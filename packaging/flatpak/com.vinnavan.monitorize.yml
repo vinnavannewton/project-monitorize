@@ -236,6 +236,15 @@ modules:
       - type: patch
         path: ../../packaging/sunshine-strict-selection.patch
 
+  - name: patchelf
+    buildsystem: autotools
+    cleanup:
+      - "*"
+    sources:
+      - type: archive
+        url: https://github.com/NixOS/patchelf/releases/download/0.18.0/patchelf-0.18.0.tar.gz
+        sha256: 64de10e4c6b8b8379db7e87f58030f336ea747c0515f381132e810dbf84a86e7
+
   - name: monitorize
     buildsystem: simple
     build-options:
@@ -256,6 +265,8 @@ modules:
       - install -Dm644 70-monitorize-uinput.rules ${FLATPAK_DEST}/share/monitorize/flatpak-host-setup/70-monitorize-uinput.rules
       - install -Dm644 monitorize.ufw.profile ${FLATPAK_DEST}/share/monitorize/flatpak-host-setup/monitorize.ufw.profile
       - pip3 install --no-deps --no-build-isolation --prefix=${FLATPAK_DEST} .
+      - python3 packaging/flatpak/stage-remote-login.py . "${FLATPAK_DEST}" "$(pkg-config --variable=libdir openssl)"
+      - install -Dm644 packaging/flatpak/remote-login-bootstrap.py ${FLATPAK_DEST}/share/monitorize/flatpak-host-setup/remote-login-bootstrap.py
       - install -Dm644 com.vinnavan.monitorize.desktop -t ${FLATPAK_DEST}/share/applications
       - install -Dm644 com.vinnavan.monitorize.metainfo.xml -t ${FLATPAK_DEST}/share/metainfo
       - install -Dm644 com.vinnavan.monitorize.png ${FLATPAK_DEST}/share/icons/hicolor/512x512/apps/${FLATPAK_ID}.png
@@ -275,6 +286,33 @@ modules:
           - .venv
       - type: file
         path: monitorize-flatpak-host-setup
+      - type: file
+        path: stage-remote-login.py
+        dest: packaging/flatpak
+      - type: file
+        path: remote-login-bootstrap.py
+        dest: packaging/flatpak
+      - type: dir
+        path: ../../packaging/remote-login
+        dest: packaging/remote-login
+      - type: dir
+        path: ../../packaging/common
+        dest: packaging/common
+      - type: file
+        path: ../../scripts/install-remote-login-assets.py
+        dest: scripts
+      - type: file
+        path: ../../packaging/fedora/monitorize.xml
+        dest: packaging/fedora
+      - type: file
+        path: ../../packaging/fedora/70-monitorize-uinput.rules
+        dest: packaging/fedora
+      - type: file
+        path: ../../packaging/fedora/99-monitorize-input-access.rules
+        dest: packaging/fedora
+      - type: file
+        path: ../../packaging/deb/common/monitorize.ufw.profile
+        dest: packaging/deb/common
       - type: file
         path: ../../packaging/fedora/70-monitorize-uinput.rules
       - type: file

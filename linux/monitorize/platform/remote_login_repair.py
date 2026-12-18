@@ -57,7 +57,7 @@ def repair_options(*, repository=None):
             'repair_needed': needed, 'repair_message': message}
 
 
-def repair_remote_login(*, repository=None, terminal=False, bundle=None):
+def repair_remote_login(*, repository=None, terminal=False, bundle=None, enable_compositor=False):
     repository = Path(repository) if repository is not None else Path(__file__).resolve().parents[3]
     options = repair_options(repository=repository)
     kind = options['repair_kind']
@@ -90,8 +90,11 @@ def repair_remote_login(*, repository=None, terminal=False, bundle=None):
             spec = importlib.util.spec_from_file_location('monitorize_stage', repository / 'scripts/stage-remote-login.py')
             module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(module)
-            staged = module.prepare(Path(temporary) / 'stage', binary, Path(assets), announce=False)
+            staged = module.prepare(Path(temporary) / 'stage', binary, Path(assets),
+                                    compositor_only=True, announce=False)
             arguments = ['--kind', 'source', '--input', str(staged)]
+            if enable_compositor:
+                arguments.append('--enable-compositor')
             if terminal:
                 from .host_setup import _run_installed
                 return _run_installed(helper, arguments)

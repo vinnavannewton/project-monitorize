@@ -15,6 +15,8 @@ import subprocess
 BACKUPS=Path('var/lib/monitorize/remote-login-deployments')
 ROOT=Path(__file__).resolve().parents[1]
 ENGINE='usr/libexec/monitorize/sunshine'
+ENGINE_LIBRARIES='usr/lib/monitorize-remote-login/engine-libs'
+FLATPAK_PAYLOAD='usr/share/monitorize/remote-login/flatpak-payload.sha256'
 FILES={ENGINE,'usr/libexec/monitorize/system_recovery.py','usr/libexec/monitorize/setup_state.py','usr/libexec/monitorize/input_access.py','usr/libexec/monitorize/firewall_scope.py','usr/libexec/monitorize/firewall_policy.py',
        'usr/lib/udev/rules.d/99-monitorize-input-access.rules',
        'usr/share/monitorize/recovery/uinput-access.rules',
@@ -68,7 +70,10 @@ def allowed(relative):
     path=Path(relative)
     if path.is_absolute() or '..' in path.parts:return False
     value=path.as_posix()
-    return value in FILES or value in RETIRED_FILES or value.startswith('usr/share/monitorize/sunshine/assets/') or (
+    return value in FILES or value in RETIRED_FILES or value == FLATPAK_PAYLOAD or (
+        path.parent.as_posix() == ENGINE_LIBRARIES
+        and re.fullmatch(r'lib(?:boost_[a-z_]+|miniupnpc|ssl|crypto)\.so(?:\.[0-9]+)+', path.name) is not None
+    ) or value.startswith('usr/share/monitorize/sunshine/assets/') or (
         value.startswith(('usr/lib/monitorize-remote-login/monitorize/','usr/lib/monitorize-vkms/monitorize_vkms/'))
         and path.suffix=='.py')
 
@@ -105,7 +110,7 @@ def constant(source,name):
     return values[0] if len(values)==1 and type(values[0]) is int else 0
 
 
-def validate_bundle(stage,*,host_root=Path('/')):
+def validate_bundle(stage,*,host_root=Path('/'),compositor_only=False):
     """Fail before changing the host if the prepared bundle is incomplete."""
     stage=Path(stage)
     required=(FILES-HOST_FILES)|{'usr/lib/monitorize-remote-login/monitorize/remote_login/daemon.py',
@@ -142,6 +147,15 @@ def validate_bundle(stage,*,host_root=Path('/')):
         with mmap.mmap(stream.fileno(),0,access=mmap.ACCESS_READ) as binary:
             if any(binary.find(marker)<0 for marker in (b'MONITORIZE_CONTROL_PROTOCOL=1',b'MONITORIZE_STRICT_KMS_OUTPUT_MISSING')):
                 raise ValueError('Staged Sunshine lacks exact KMS output support.')
+    if compositor_only:
+        if ((stage/'usr/lib/monitorize-vkms').exists()
+                or any((stage/relative).exists() for relative in HOST_FILES)):
+            raise ValueError('A compositor-only bundle cannot include VKMS host files.')
+        from_source = (stage/'usr/libexec/monitorize/remote-login/entry.py').read_text()
+        service = (stage/'usr/lib/monitorize-remote-login/monitorize/remote_login/dbus_service.py')
+        if 'setup-enable-compositor' not in from_source or 'CheckCompositorDesktop' not in service.read_text():
+            raise ValueError('Stage matching compositor Remote Login service files.')
+        return
     staged=stage/'usr/lib/monitorize-vkms/monitorize_vkms'
     host_root=stage if staged.exists() else Path(host_root)
     host=host_root/'usr/lib/monitorize-vkms/monitorize_vkms'
@@ -331,9 +345,12 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     group=parser.add_mutually_exclusive_group(required=True)
     group.add_argument('--stage',type=Path);group.add_argument('--rollback',type=Path)
-    parser.add_argument('--host-only',action='store_true',help='Update only source-managed VKMS host userspace from a fully validated bundle; app assets must be installed through their native package.')
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument('--host-only',action='store_true',help='Update only source-managed VKMS host userspace from a fully validated bundle; app assets must be installed through their native package.')
+    mode.add_argument('--compositor-only',action='store_true',help='Install app assets for an existing login-screen display and a compositor-native desktop.')
     args=parser.parse_args()
     if args.host_only and not args.stage:parser.error('--host-only requires --stage')
+    if args.compositor_only and not args.stage:parser.error('--compositor-only requires --stage')
     if os.geteuid()!=0:parser.exit(1,'Run this explicit asset installation with sudo.\n')
     try:
         if args.stage and not args.host_only:
@@ -349,10 +366,10 @@ def main():
             if result.returncode==0:raise RuntimeError('Stop '+unit+' before replacing its code: sudo systemctl stop '+unit+'. Fully quit Monitorize first so it does not reactivate the service.')
         installer=Installer()
         if args.stage:
-            if not any((Path(directory)/'monitorize-vkms-bootstrap.service').is_file() for directory in
+            if not args.compositor_only and not any((Path(directory)/'monitorize-vkms-bootstrap.service').is_file() for directory in
                        ('/etc/systemd/system','/usr/lib/systemd/system')):
                 raise RuntimeError('Install the Monitorize VKMS host/bootstrap first.')
-            validate_bundle(args.stage)
+            validate_bundle(args.stage,compositor_only=args.compositor_only)
             backup=installer.install(args.stage,host_only=args.host_only)
             print('Installed assets only. No services enabled/started and no display changed.')
             print('Rollback: sudo /usr/bin/python3 -I '+str(Path(__file__).resolve())+' --rollback '+str(backup))

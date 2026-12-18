@@ -46,14 +46,30 @@ def _constant(source,name):
     return values[0]
 
 
-def host_readiness(root=Path('/'), *, owner_uid=0, require_live=False) -> dict:
+def _engine_ready(root, owner_uid):
+    from monitorize.remote_login.capability import exact_kms_engine
+
+    engine=root/'usr/libexec/monitorize/sunshine'
+    try:
+        for item in (engine,*engine.parents):
+            if not item.is_relative_to(root):break
+            info=item.lstat()
+            if info.st_uid!=owner_uid or info.st_mode & 0o022 or stat.S_ISLNK(info.st_mode):
+                return False
+        return engine.is_file() and exact_kms_engine(engine)
+    except (OSError,ValueError):
+        return False
+
+
+def host_readiness(root=Path('/'), *, owner_uid=0, require_live=False, requires_vkms=True) -> dict:
     root=Path(root).absolute()
     protocols={}
     def result(reason,message):
         return dict(available=reason=='ready',reason=reason,message=message,protocols=protocols)
     assets=('usr/libexec/monitorize/remote-login/entry.py','usr/libexec/monitorize/monitorize-system-setup',
-            'usr/lib/systemd/system/monitorize-vkms-boot-display.service',
             'usr/lib/monitorize-remote-login/monitorize/remote_login/display_managers.py')
+    if requires_vkms:
+        assets += ('usr/lib/systemd/system/monitorize-vkms-boot-display.service',)
     for name in assets:
         try:
             _read(root/name,root,owner_uid)
@@ -61,6 +77,22 @@ def host_readiness(root=Path('/'), *, owner_uid=0, require_live=False) -> dict:
             return result('missing_assets', 'Remote-login file is missing: /' + name)
         except (OSError, ValueError) as error:
             return result('invalid_assets', 'Remote-login file could not be validated: /' + name + '. ' + str(error))
+    if not requires_vkms:
+        supervisor='usr/lib/systemd/system/monitorize-remote-login.service'
+        service='usr/lib/monitorize-remote-login/monitorize/remote_login/dbus_service.py'
+        try:
+            unit=_read(root/supervisor,root,owner_uid)
+            protocol=_constant(_read(root/service,root,owner_uid),'COMPOSITOR_DESKTOP_PROTOCOL')
+            if protocol != 1:
+                raise ValueError('The desktop handoff method is missing.')
+            if any(b'monitorize-vkms-boot-display.service' in line for line in unit.splitlines()
+                   if line.startswith((b'Requires=',b'Wants=',b'Requisite=',b'BindsTo='))):
+                raise ValueError('The supervisor still requires the VKMS unit.')
+        except (OSError,ValueError,SyntaxError):
+            return result('missing_assets','Install the Monitorize Remote Login supervisor with compositor desktop support.')
+        if not _engine_ready(root,owner_uid):
+            return result('engine_incompatible','Install the compatible Monitorize Sunshine engine with exact KMS output support.')
+        return result('ready','Remote-login host assets for existing-display capture are installed.')
     package=root/'usr/lib/monitorize-vkms/monitorize_vkms'
     if not (package/'helper.py').exists():
         return result('host_missing','Install monitorize-vkms 0.3.0 or newer on the host, then refresh setup.')
@@ -95,16 +127,7 @@ def host_readiness(root=Path('/'), *, owner_uid=0, require_live=False) -> dict:
         protocols={}
         message=str(error) if isinstance(error,ValueError) else 'Invalid VKMS protocol metadata. Reinstall monitorize-vkms as one complete installation.'
         return result('host_incompatible',message)
-    from monitorize.remote_login.capability import exact_kms_engine
-    engine=root/'usr/libexec/monitorize/sunshine'
-    try:
-        # The engine can be large; validate trusted path metadata without copying it.
-        for item in (engine,*engine.parents):
-            if not item.is_relative_to(root):break
-            info=item.lstat()
-            if info.st_uid!=owner_uid or info.st_mode & 0o022 or stat.S_ISLNK(info.st_mode):raise ValueError()
-        if not engine.is_file() or not exact_kms_engine(engine):raise ValueError()
-    except (OSError,ValueError):
+    if not _engine_ready(root,owner_uid):
         return result('engine_incompatible','Install the compatible Monitorize Sunshine engine with exact KMS output support.')
     if require_live:
         try:

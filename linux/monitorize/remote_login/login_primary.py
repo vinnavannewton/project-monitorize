@@ -1,4 +1,4 @@
-"""Read-only selection of an authenticated greeter's existing primary output."""
+"""Selection of an authenticated greeter's existing primary output."""
 import json
 import math
 import os
@@ -7,6 +7,7 @@ import pwd
 import re
 import subprocess
 import sys
+import time
 
 LOGIN_DISPLAY_POLICY_PROTOCOL = 1
 
@@ -61,8 +62,8 @@ def select_kwin_primary(state):
         raise ValueError('The login screen has no unique enabled primary display. Connect a display or enable virtual-display login.') from None
 
 
-def query(compositor='gnome'):
-    """Demoted child: read one immutable bus owner's display state."""
+def query(compositor='gnome', *, wake_pid=None, wake_target=None):
+    """Demoted child: read display state and optionally wake sleeping GDM."""
     if compositor not in ('gnome','kde'):raise ValueError('Unknown greeter compositor.')
     import dbus
     bus=dbus.bus.BusConnection(os.environ['DBUS_SESSION_BUS_ADDRESS'])
@@ -72,7 +73,8 @@ def query(compositor='gnome'):
         name=daemon.GetNameOwner(service,timeout=2)
         pid=int(daemon.GetConnectionUnixProcessID(name,timeout=2))
         if compositor=='gnome':
-            interface=dbus.Interface(bus.get_object(name,'/org/gnome/Mutter/DisplayConfig',introspect=False),'org.gnome.Mutter.DisplayConfig')
+            proxy=bus.get_object(name,'/org/gnome/Mutter/DisplayConfig',introspect=False)
+            interface=dbus.Interface(proxy,service)
             target=select_primary(interface.GetCurrentState(timeout=2))
         else:
             result=subprocess.run(['/usr/bin/kscreen-doctor','--json'],capture_output=True,text=True,timeout=3,check=True)
@@ -80,11 +82,20 @@ def query(compositor='gnome'):
             target=select_kwin_primary(json.loads(result.stdout))
         if daemon.GetNameOwner(service,timeout=2)!=name:
             raise PermissionError('Greeter compositor changed while selecting the primary display.')
+        if wake_pid is not None:
+            if compositor != 'gnome' or pid != wake_pid or target != wake_target:
+                raise PermissionError('The greeter or its primary display changed before wake.')
+            properties = dbus.Interface(proxy, 'org.freedesktop.DBus.Properties')
+            power_mode = int(properties.Get(service, 'PowerSaveMode', timeout=2))
+            if power_mode in (1, 2, 3):
+                properties.Set(service, 'PowerSaveMode', dbus.Int32(0, variant_level=1), timeout=2)
+            elif power_mode != 0:
+                raise RuntimeError('This greeter does not support waking its primary display.')
         return dict(pid=pid,target=target)
     finally:bus.close()
 
 
-def verify_drm(target,*,root=Path('/sys/class/drm')):
+def verify_drm(target,*,root=Path('/sys/class/drm'),require_enabled=True):
     connector_id = target.get('connector_id') if isinstance(target, dict) else None
     target = validate_target(target)
     if connector_id is not None and (type(connector_id) is not int or connector_id <= 0):
@@ -96,8 +107,9 @@ def verify_drm(target,*,root=Path('/sys/class/drm')):
         if not match:
             continue
         try:
-            if ((path/'status').read_text().strip() != 'connected'
-                    or (path/'enabled').read_text().strip() != 'enabled'):
+            if (path/'status').read_text().strip() != 'connected':
+                continue
+            if require_enabled and (path/'enabled').read_text().strip() != 'enabled':
                 continue
             enabled.append(path)
             canonical = match[1]
@@ -111,7 +123,8 @@ def verify_drm(target,*,root=Path('/sys/class/drm')):
         except FileNotFoundError:
             continue
     if len(candidates) != 1:
-        raise PermissionError('Login primary display does not resolve to one enabled DRM connector.')
+        state = 'enabled' if require_enabled else 'connected'
+        raise PermissionError(f'Login primary display does not resolve to one {state} DRM connector.')
     name = candidates[0].name.split('-', 1)[1]
     if sum(path.name.split('-', 1)[1] == name for path in enabled) != 1:
         raise PermissionError('Login primary DRM connector name is ambiguous across GPUs.')
@@ -144,11 +157,16 @@ def operation(settings,context,operation,helper,check):
     runtime=Path(environment['XDG_RUNTIME_DIR']);socket=runtime/environment['WAYLAND_DISPLAY']
     expected_pid=socket_owner(socket,uid,runtime)
     account=pwd.getpwuid(uid)
-    def read():
-        result=subprocess.run([sys.executable,'-I','-B',str(Path(__file__).resolve()),'query',compositor],
+    def read(*, wake=None):
+        command = [sys.executable,'-I','-B',str(Path(__file__).resolve()),'query',compositor]
+        if wake is not None:
+            command.extend((str(expected_pid), json.dumps(wake)))
+        result=subprocess.run(command,
             env=environment,user=uid,group=account.pw_gid,extra_groups=os.getgrouplist(account.pw_name,account.pw_gid),
             capture_output=True,text=True,timeout=8,check=False)
         if result.returncode:
+            if wake is not None:
+                raise RuntimeError('The GNOME login display could not be woken. Wake it locally and retry.')
             raise RuntimeError('The existing login display could not be read. Connect a display or enable virtual-display login.')
         if len(result.stdout)>4096:raise ValueError('Login primary display response is too large.')
         value=json.loads(result.stdout)
@@ -156,7 +174,29 @@ def operation(settings,context,operation,helper,check):
             raise PermissionError('Primary display state came from a different greeter compositor.')
         return validate_target(value.get('target'))
     target=read()
-    connector=verify_drm(target)
+    try:
+        connector=verify_drm(target)
+    except PermissionError:
+        if compositor != 'gnome':
+            raise
+        connector = verify_drm(target, require_enabled=False)
+        check()
+        verify(context, session, environment, helper)
+        if socket_owner(socket, uid, runtime) != expected_pid:
+            raise PermissionError('Greeter compositor changed before waking the primary display.')
+        if read(wake=target) != target:
+            raise PermissionError('Login primary display changed before wake.')
+        deadline = time.monotonic() + 1.5
+        while True:
+            check()
+            try:
+                if verify_drm(target) == connector:
+                    break
+            except PermissionError:
+                pass
+            if time.monotonic() >= deadline:
+                raise PermissionError('The GNOME login display stayed disabled after wake.')
+            time.sleep(0.05)
     check()
     verify(context,session,environment,helper)
     if socket_owner(socket,uid,runtime)!=expected_pid:
@@ -170,6 +210,9 @@ def operation(settings,context,operation,helper,check):
 
 
 if __name__=='__main__':
-    if len(sys.argv)!=3 or sys.argv[1]!='query' or sys.argv[2] not in ('gnome','kde'):raise SystemExit(2)
+    if len(sys.argv) not in (3,5) or sys.argv[1]!='query' or sys.argv[2] not in ('gnome','kde'):raise SystemExit(2)
     if os.geteuid()==0:raise SystemExit('Primary display query must run as the greeter.')
-    print(json.dumps(query(sys.argv[2])))
+    options = {}
+    if len(sys.argv) == 5:
+        options = dict(wake_pid=int(sys.argv[3]), wake_target=validate_target(json.loads(sys.argv[4])))
+    print(json.dumps(query(sys.argv[2], **options)))

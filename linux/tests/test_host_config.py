@@ -125,12 +125,29 @@ class HostConfigTest(unittest.TestCase):
         )
         self.assertTrue(host_config.autostart.is_enabled())
         self.assertFalse((self.path.parent / "autostart").exists())
+        flatpak_entry.write_text(flatpak_entry.read_text().replace("--branch=beta", "--branch=master"))
+        enabled, error = host_config.autostart.status()
+        self.assertFalse(enabled)
+        self.assertIn("different installation", error)
+        self.assertEqual(host_config.autostart.set_enabled(True), "")
+        self.assertTrue(host_config.autostart.is_enabled())
 
         document["startup"]["desktop"] = False
         self.write(document)
         host_config.reload_config()
         self.assertFalse(flatpak_entry.exists())
         self.assertTrue(native_entry.is_file())
+
+    def test_startup_feedback_survives_reopening_and_restart_clears_pending_notice(self):
+        settings.save_startup_feedback({'success': False, 'message': 'Authorization failed'})
+        self.assertEqual(settings.load_startup_feedback()['error'], 'Authorization failed')
+        settings.save_startup_feedback({'success': False, 'cancelled': True})
+        self.assertEqual(settings.load_startup_feedback()['error'], 'Authorization failed')
+        with patch.object(settings, '_startup_boot_id', return_value='current-boot'):
+            settings.save_startup_feedback({'success': True, 'reboot_required': True})
+            self.assertEqual(settings.load_startup_feedback(), {'error': '', 'restart_pending': True})
+        with patch.object(settings, '_startup_boot_id', return_value='next-boot'):
+            self.assertEqual(settings.load_startup_feedback(), {'error': '', 'restart_pending': False})
 
     def test_advanced_options_are_staged_without_restarting_sunshine(self):
         path = Path(get_sunshine_config_path(2))

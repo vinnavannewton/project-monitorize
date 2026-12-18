@@ -54,9 +54,24 @@ def socket_owner(path,uid,runtime):
 
 
 def verify(context,session,environment,helper):
-    uid=context['greeter_uid']
     if session!=context['session'] or environment.get('XDG_SESSION_TYPE')!='wayland':
         raise PermissionError('GDM greeter Wayland session changed.')
+    return _verified_environment(context['greeter_uid'], greeter=True)
+
+
+def desktop_wayland_socket(uid, session):
+    """Resolve GNOME Shell even when its user service is outside the session scope."""
+    from monitorize_vkms.boot_runtime import desktop_context
+
+    if desktop_context(uid) != session:
+        raise PermissionError('GNOME desktop session changed.')
+    environment = _verified_environment(uid, greeter=False)
+    if desktop_context(uid) != session:
+        raise PermissionError('GNOME desktop session changed during socket verification.')
+    return environment['WAYLAND_DISPLAY']
+
+
+def _verified_environment(uid, *, greeter):
     runtime=Path('/run/user')/str(uid)
     directory=runtime.lstat()
     if not stat.S_ISDIR(directory.st_mode) or directory.st_uid!=uid or directory.st_mode & 0o022:
@@ -87,8 +102,11 @@ def verify(context,session,environment,helper):
     if process.stat().st_uid!=uid:raise PermissionError('GDM DisplayConfig owner belongs to another account.')
     trusted_shell(process/'exe')
     args=(process/'cmdline').read_bytes().split(b'\0')
-    if b'--mode=gdm' not in args and not any(a==b'--mode' and args[i+1:i+2]==[b'gdm'] for i,a in enumerate(args)):
+    is_greeter = b'--mode=gdm' in args or any(a==b'--mode' and args[i+1:i+2]==[b'gdm'] for i,a in enumerate(args))
+    if greeter and not is_greeter:
         raise PermissionError('GNOME Shell is not running in GDM greeter mode.')
+    if not greeter and is_greeter:
+        raise PermissionError('GNOME Shell belongs to a greeter, not the selected desktop.')
     candidates=list(runtime.glob('wayland-*'))
     if len(candidates)>64:raise PermissionError('Too many GDM Wayland socket candidates.')
     valid=[]

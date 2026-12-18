@@ -157,6 +157,23 @@ class ControllerSnapshotTests(unittest.TestCase):
             self.assertFalse((root/'monitorize/remote-login-controller-backup.json').exists())
 
 class RuntimeRefreshTests(unittest.TestCase):
+    def test_healthy_listener_clears_recovered_supervisor_error(self):
+        from monitorize.desktop.backend import MonitorizeBackend
+        old_error = 'The remote-login supervisor is unavailable.'
+        runtime = SimpleNamespace(status={'state':'desktop_starting'})
+        backend = SimpleNamespace(_closing=False,_remote_login=runtime,
+            _observed_remote_error=old_error,_display_errors={1:old_error,2:'Other error'},
+            _session_errors=[old_error,'Other error'],sessionErrorChanged=Mock(),
+            remoteLoginChanged=Mock(),sessionChanged=Mock(),streamingStatusChanged=Mock(),
+            isStreamingChanged=Mock(),streamingStatus='',isStreaming=False)
+        MonitorizeBackend._remote_login_changed(backend)
+        self.assertEqual(backend._display_errors[1],old_error)
+        runtime.status = {'state':'desktop_listening','listening':True}
+        MonitorizeBackend._remote_login_changed(backend)
+        self.assertEqual(backend._display_errors,{2:'Other error'})
+        self.assertEqual(backend._session_errors,['Other error'])
+        backend.sessionErrorChanged.emit.assert_called_once()
+
     def test_backend_live_refresh_keeps_authenticated_participant_on_success_and_failure(self):
         from monitorize.desktop.backend import MonitorizeBackend
         for success in (True,False):

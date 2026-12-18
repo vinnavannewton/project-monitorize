@@ -30,6 +30,22 @@ class ServiceTests(unittest.TestCase):
         self.service.tick();self.sessions.user=True
         self.service.tick();return self.service.acquire(':1.10')
 
+    def test_compositor_gate_waits_for_boot_and_rejects_a_different_seat_owner(self):
+        self.service.compositor_desktop = True
+        self.service.tick()
+        self.sessions.user = True
+        self.units.stop_delayed = True
+        self.service.tick()
+        self.assertFalse(self.service.check_compositor_desktop(':1.10')['ready'])
+        self.units.boot = False
+        self.assertTrue(self.service.check_compositor_desktop(':1.10')['ready'])
+        self.units.desktop = True
+        self.assertFalse(self.service.check_compositor_desktop(':1.10')['ready'])
+        self.units.desktop = False
+        self.sessions.other = True
+        with self.assertRaises(PermissionError):
+            self.service.check_compositor_desktop(':1.10')
+
     def test_engine_startup_error_is_visible_and_clears_when_listening(self):
         token=self.login()['generation'];self.service.start_desktop(':1.10',token,{})
         self.units.readiness=lambda phase:({'listening':False,'startup_error':'Sunshine exited (status 0)'} if phase=='desktop' else {})

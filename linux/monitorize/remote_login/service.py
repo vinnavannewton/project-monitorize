@@ -12,6 +12,7 @@ class HandoffService:
     def __init__(self,uid,sessions,units,*,journal=None,profile_variant='native'):
         self.model=Supervisor(uid);self.sessions=sessions;self.units=units;self.epoch=secrets.token_hex(16)
         self.profile_variant=profile_variant
+        self.compositor_desktop=False
         self.journal=journal
         self.boot_error='';self._diagnostic_state=None;self._observation_error=None
         if journal is not None:self.model.stopped_session=journal.load()
@@ -39,6 +40,7 @@ class HandoffService:
                 self._diagnostic_state=diagnostic
             return dict(display_idle_timeout_seconds=getattr(self,'grace_timeout',None) or (self.display_timeout() if hasattr(self,'display_timeout') else 20),desktop_mode_version=1,desktop_options_version=1,desktop_mirror_version=getattr(self,'desktop_mirror_version',0),startup_error=error,state=state,epoch=self.epoch,enabled=self.model.enabled,capture_ready=self.ready or self.boot_ready,
                         uid=self.model.uid,profile_variant=self.profile_variant,
+                        desktop_backend='compositor' if self.compositor_desktop else 'vkms',
                         desktop_owned=bool(self.owner and self.owner_session==self.model.session),
                         session=self.model.session or '',listening=self.listening,
                         boot_paused=self.model.boot_paused,boot_listening=self.boot_listening,
@@ -152,6 +154,18 @@ class HandoffService:
             self.units.prepare_desktop(caller,generation,descriptor)
             self.units.start('desktop');self.ready=False;self.tick()
             return self.status()
+
+    def check_compositor_desktop(self,sender):
+        """Authorize only the enrolled account on the selected local desktop."""
+        from .policy import session_target
+
+        with self._lock:
+            caller=self._caller(sender)
+            selected=session_target(self.sessions.snapshot()['sessions'],self.model.uid)
+            ready=(self.compositor_desktop and self.model.enabled
+                   and selected==('desktop',caller['session'])
+                   and not self.units.running('boot') and not self.units.running('desktop'))
+            return dict(ready=ready,profile_variant=self.profile_variant)
 
     def desktop_ready(self,sender,generation):
         with self._lock:

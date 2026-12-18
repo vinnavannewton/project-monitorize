@@ -322,7 +322,9 @@ def apply_boot(action, *, seconds=None):
         status = status or system_setup.remote_login_setup_status()
         if not status['available'] or not status['supported']:
             return _failure(status['message'])
-        if action == 'enable':
+        if status.get('requested_desktop_backend') == 'compositor':
+            action = 'enable-compositor'
+        elif action == 'enable':
             try:
                 live = _has_graphical_session()
             except Exception:
@@ -339,7 +341,10 @@ def apply_boot(action, *, seconds=None):
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
             return _failure(f'Could not prepare the desktop controller: {exc}')
 
-    result = _boot_request(action, seconds)
+    if enabling and (status.get('install_bundled') or status.get('install_source')):
+        result = system_setup.apply_remote_login_setup(True)
+    else:
+        result = _boot_request(action, seconds)
     if enabling:
         if not result.get('success') and not result.get('configured') and not result.get('outcome_unknown'):
             if not system_setup.remote_login_setup_status().get('enabled'):

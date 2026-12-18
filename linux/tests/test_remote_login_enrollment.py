@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock,patch
-from monitorize.remote_login.enrollment import configure_next_boot,configure_disabled,NEW_UNITS,OLD_UNITS
+from monitorize.remote_login.enrollment import configure_next_boot,configure_disabled,NEW_UNITS,OLD_UNITS,start_compositor_supervisor
 from monitorize.remote_login.root_files import RootFiles
 
 
@@ -22,6 +22,21 @@ class Commands:
 
 class EnrollmentTests(unittest.TestCase):
     values=dict(uid=1000,encoder='software',adapter='',schema_version=1,enabled=True)
+
+    def test_compositor_supervisor_is_started_immediately_and_reports_partial_failure(self):
+        commands = Mock()
+        result = start_compositor_supervisor(commands, 'flatpak')
+        self.assertTrue(result['success'])
+        self.assertTrue(result['reboot_required'])
+        self.assertEqual(commands.run.call_args_list[0].args[0][-1], 'ReloadConfig')
+        self.assertEqual(commands.run.call_args_list[1].args[0],
+                         ['/usr/bin/systemctl', 'start', 'monitorize-remote-login.service'])
+        commands.run.side_effect = RuntimeError('failed to start')
+        result = start_compositor_supervisor(commands, 'flatpak')
+        self.assertFalse(result['success'])
+        self.assertTrue(result['configured'])
+        self.assertTrue(result['partial'])
+
     def test_enable_is_next_boot_only_and_boot_config_is_restricted(self):
         with tempfile.TemporaryDirectory() as d:
             commands=Commands();files=RootFiles(Path(d),os.getuid())
@@ -49,6 +64,15 @@ class EnrollmentTests(unittest.TestCase):
             self.assertFalse((root/'etc/monitorize/remote-login/boot.conf').exists())
             self.assertTrue(all(commands.states[name] for name in OLD_UNITS))
             self.assertFalse(any(commands.states[name] for name in NEW_UNITS))
+
+    def test_compositor_enrollment_only_enables_vkms_when_virtual_greeter_is_selected(self):
+        for virtual in (False, True):
+            with self.subTest(virtual=virtual), tempfile.TemporaryDirectory() as directory:
+                commands = Commands()
+                values = dict(self.values, desktop_backend='compositor', create_login_virtual_display=virtual)
+                configure_next_boot(values, 'PC', [], files=RootFiles(Path(directory),os.getuid()),commands=commands)
+                self.assertTrue(commands.states[NEW_UNITS[1]])
+                self.assertEqual(commands.states.get(NEW_UNITS[0], False), virtual)
 
     def test_disable_failure_restores_configuration_and_enablement_without_starting(self):
         with tempfile.TemporaryDirectory() as d:

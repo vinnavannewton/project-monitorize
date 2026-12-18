@@ -143,8 +143,12 @@ class LiveEnrollment:
             if previous and previous['stage'] not in ('complete','rolled_back'):
                 self.value=previous
                 if previous['boot_id']==backend.boot_id and previous['session']==session:
-                    backend.verify_receipt(uid,session,previous['generation'])
-                    self.stage('waiting_for_controller')
+                    if (previous['stage'] in ('starting','waiting_for_controller')
+                            and backend.verified_desktop_listener(uid,session)):
+                        self.stage('complete')
+                    else:
+                        backend.verify_receipt(uid,session,previous['generation'])
+                        self.stage('waiting_for_controller')
                 else:
                     # A verified healthy current lifecycle supersedes an old
                     # receipt; never replay its mutations in this boot/session.
@@ -348,6 +352,20 @@ class InstalledBackend:
                 or current['session']!=session or current['boot_id']!=self.boot_id):
             raise PermissionError('Live setup receipt does not own the current reservation.')
 
+    def owns_desktop_reservation(self,uid,session):
+        current=self.host.boot_output_status(self.helper.STATE_DIRECTORY)
+        return (current is not None and current.get('uid')==uid and current.get('session')==session
+                and current.get('boot_id')==self.boot_id and current.get('phase')=='desktop'
+                and current.get('protected') is True and current.get('owner_kind')=='remote-login'
+                and current.get('state') in ('active','reserved'))
+
+    def verified_desktop_listener(self,uid,session):
+        status=self.status()
+        return (status.get('uid')==uid and status.get('session')==session
+                and status.get('profile_variant')==self.profile_variant and status.get('enabled') is True
+                and status.get('desktop_owned') is True and status.get('listening') is True
+                and not status.get('startup_error') and self.owns_desktop_reservation(uid,session))
+
     def rollback(self,uid,journal):
         system=journal.value['system']
         if system.get('maintenance_started'):
@@ -405,7 +423,7 @@ def complete_for_session(uid,session):
                 or value['session']!=session or value['boot_id']!=boot):return
         backend=InstalledBackend(profile_variant=value.get('profile_variant','native'));backend.preflight(uid)
         if backend.context(uid)!=session:return
-        current=backend.host.boot_output_status(backend.helper.STATE_DIRECTORY)
-        if (current is None or current['generation']!=value['generation'] or current['uid']!=uid
-                or current['session']!=session or current['boot_id']!=boot):return
+        # The listener observer already authenticated desktop ownership. Managed
+        # restarts may renew the reservation generation before setup completes.
+        if not backend.owns_desktop_reservation(uid,session):return
         value['stage']='complete';receipt.save(value)

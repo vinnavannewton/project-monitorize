@@ -33,6 +33,10 @@ def startup_failure(log,status):
         conflict = sunshine_port_conflict(text.decode('utf-8', 'replace'))
         if conflict:return conflict
         if b'MONITORIZE_STRICT_SELECTION_FAILED: requested encoder [nvenc] is unavailable' in text:
+            if b'CUDA_ERROR_NO_DEVICE' in text:
+                return ('The NVIDIA driver reports no available CUDA device. Check that the NVIDIA GPU is '
+                        'attached to the host driver rather than reserved for GPU passthrough. '
+                        'Choose Auto, VA-API or Software to stream using another encoder. See desktop-console.log.')
             return ('NVIDIA NVENC is unavailable in the installed remote-login engine. '
                     'Source installs: rebuild with --cuda=on and redeploy remote-login service assets. '
                     'Native installs: install the CUDA-enabled Monitorize package. '

@@ -258,7 +258,7 @@ class Session(QObject):
             int(c.streaming) + int(c.third_streaming)
         )
 
-    def start(self, *, listeners_only=False):
+    def start(self, *, listeners_only=False, compositor_handoff=False):
         if self.busy:
             return
         guardian = getattr(self.client_runtime, 'guardian', None)
@@ -272,7 +272,7 @@ class Session(QObject):
                 self.controller._set_error(str(exc))
                 self.controller.startFailed.emit()
                 return
-        if self.uses_managed_runtime():
+        if self.uses_managed_runtime() or (compositor_handoff and self.mode == 'Extend'):
             self._start_client_cards(listeners_only)
             return
         if listeners_only:

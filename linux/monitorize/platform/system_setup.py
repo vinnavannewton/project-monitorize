@@ -481,14 +481,27 @@ def parse_system_setup_result(returncode, stdout, stderr, expected_request_id=No
 
 def remote_login_setup_status():
     """Read enrollment metadata only; does not contact or activate a service."""
+    from monitorize.config.settings import load_display_settings
+
+    creator = load_display_settings().get('virtual_display_creator','native')
+    desktop_backend = 'vkms' if creator == 'vkms' else 'compositor'
     if _is_flatpak():
         from monitorize.platform.flatpak_remote_login import setup_status
 
-        return setup_status()
+        return setup_status(desktop_backend=desktop_backend)
     from monitorize.remote_login.setup_status import status
 
     source_stage = Path(__file__).resolve().parents[3] / 'scripts/stage-remote-login.py'
-    return status(profile_variant='native', source_install=source_stage.is_file())
+    result = status(profile_variant='native',source_install=source_stage.is_file(),requested_desktop_backend=desktop_backend)
+    if (source_stage.is_file() and result.get('reason') == 'missing_assets'
+            and result.get('supported') and not result.get('enabled') and desktop_backend == 'compositor'):
+        from monitorize.platform.remote_login_repair import repair_options
+        from monitorize.remote_login.setup_status import ENTRY
+        from monitorize.remote_login.settings import SETTINGS
+        if not ENTRY.exists() and not SETTINGS.exists() and repair_options().get('repair_kind') == 'source':
+            result.update(available=True, live_available=True, install_source=True,
+                          message='Monitorize will install the host build for login-screen streaming after approval.')
+    return result
 
 
 def _prepare_remote_login_profile(profile, uid):
@@ -595,14 +608,28 @@ def apply_remote_login_setup(enabled):
         return blocked
     if _is_flatpak() and not enabled and status.get('profile_variant') != 'flatpak':
         return {'success': False, 'message': status['message']}
-    action = ('enable-live-flatpak' if _is_flatpak() else 'enable-live') if enabled else 'disable'
+    if not enabled:
+        action = 'disable'
+    elif status.get('requested_desktop_backend') == 'compositor':
+        action = 'enable-compositor-flatpak' if _is_flatpak() else 'enable-compositor'
+    else:
+        action = 'enable-live-flatpak' if _is_flatpak() else 'enable-live'
     if enabled:
         try:
             prepare_current_remote_login_profile()
         except ValueError as error:
             return {'success': False, 'message': str(error)}
+    if enabled and status.get('install_source'):
+        from monitorize.platform.remote_login_repair import repair_remote_login
+        return repair_remote_login(enable_compositor=True)
     try:
-        result=run_authorized(_remote_login_command(action),
+        if enabled and status.get('install_bundled'):
+            command, error = flatpak_setup_command(['--install-boot-support'])
+            if not command:
+                return error
+        else:
+            command = _remote_login_command(action)
+        result=run_authorized(command,
             text=True,capture_output=True,check=False)
     except subprocess.TimeoutExpired:return {'success':False,'outcome_unknown':True,'message':'Remote-login setup outcome is unknown. Refresh startup status before retrying.'}
     except (OSError, RuntimeError) as error:return {'success':False,'message':str(error)}

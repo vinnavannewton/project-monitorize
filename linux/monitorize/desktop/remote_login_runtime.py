@@ -267,7 +267,7 @@ class Participant:
         error=self._restore_layout()
         if error:return dict(self._poll(),layout_error=error)
         if display_behavior is not None:self.layout_mode=display_behavior
-        if options is not None:self.stream_options=dict(options)
+        self.stream_options = dict(options) if options is not None else None
         self.mirror_output=mirror_output
         if self.factory is None and not flatpak_remote_login.in_flatpak() and (error := engine_launch_error()):
             return dict(state='error',capture_ready=False,listening=False,startup_error=error)
@@ -302,9 +302,12 @@ class RemoteLoginRuntime(QObject):
     _stop_finished=pyqtSignal(object)
     def __init__(self,parent=None,*,participant=None,enabled=None):
         super().__init__(parent)
+        self.compositor_variant = None
         if enabled is None:
             try:
-                enabled = self._enrolled()
+                from monitorize.platform.remote_login_identity import compositor_enrollment_variant
+                self.compositor_variant = compositor_enrollment_variant()
+                enabled = not self.compositor_variant and self._enrolled()
             except ValueError:
                 enabled = False
         self.enabled=bool(enabled);self.status={'state':'waiting_for_desktop','capture_ready':False}
@@ -315,7 +318,7 @@ class RemoteLoginRuntime(QObject):
         self._stopping = False
         self._close_future = None
         self.timer=QTimer(self);self.timer.setInterval(1500);self.timer.timeout.connect(self.poll)
-        if self.enabled:self.timer.start();QTimer.singleShot(0,self.poll)
+        if self.enabled or self.compositor_variant:self.timer.start();QTimer.singleShot(0,self.poll)
 
     @property
     def active(self):
@@ -324,23 +327,28 @@ class RemoteLoginRuntime(QObject):
     @staticmethod
     def _enrolled():
         if flatpak_remote_login.in_flatpak():
-            return flatpak_remote_login.enrollment().get('enabled') is True
+            status = flatpak_remote_login.enrollment()
+            return status.get('enabled') is True and status.get('desktop_backend') != 'compositor'
         if not SETTINGS.exists():
             return False
         settings = read_settings()
-        return settings.enabled and settings.uid == os.getuid() and getattr(settings, 'profile_variant', 'native') == 'native'
+        return (settings.enabled and settings.uid == os.getuid()
+                and getattr(settings, 'profile_variant', 'native') == 'native'
+                and getattr(settings, 'desktop_backend', 'vkms') != 'compositor')
 
     def refresh_enrollment(self):
         """Refresh configuration without releasing the authenticated participant."""
-        self.enabled = self._enrolled()
-        if self.enabled:self.timer.start()
+        from monitorize.platform.remote_login_identity import compositor_enrollment_variant
+        self.compositor_variant = compositor_enrollment_variant()
+        self.enabled = not self.compositor_variant and self._enrolled()
+        if self.enabled or self.compositor_variant:self.timer.start()
         else:self.timer.stop()
     @property
     def message(self):
         return self.status.get('layout_error') or self.status.get('startup_error') or self.status.get('control_error') or MESSAGES.get(self.status.get('state'),'Waiting for remote-login ownership.').format(timeout=self.status.get('display_idle_timeout_seconds',20))
 
     def _submit(self,method):
-        if self.closed or self.busy or not self.enabled:return
+        if self.closed or self.busy or not (self.enabled or self.compositor_variant):return
         self.busy=True;self.changed.emit()
         future=self.executor.submit(method)
         def done(result):
@@ -359,7 +367,13 @@ class RemoteLoginRuntime(QObject):
     def _finish_stop(self, result):
         self._stopping = False
         self._finish(result)
-    def poll(self):self._submit(self.participant.poll)
+    def poll(self):
+        variant=self.compositor_variant
+        if variant:
+            from monitorize.platform.remote_login_identity import compositor_desktop_ready
+            self._submit(lambda: {'compositor_ready': compositor_desktop_ready(variant)})
+        else:
+            self._submit(self.participant.poll)
     def start(self, options=None, display_behavior=None, *, mirror_output=None):
         if options is None and display_behavior is None and mirror_output is None:
             self._submit(self.participant.start)

@@ -3,6 +3,8 @@
 import configparser
 from pathlib import Path
 import os
+import shlex
+import shutil
 
 from monitorize.platform.utils import LINUX_DIR
 
@@ -105,18 +107,35 @@ def _tray_agent_exec(exec_value):
 
 
 def is_enabled():
+    return status()[0]
+
+
+def status():
     path = autostart_path()
-    if not path.exists():
-        return False
     try:
         content = path.read_text(encoding="utf-8")
-    except OSError:
-        return False
+    except FileNotFoundError:
+        return False, ""
+    except (OSError, UnicodeError):
+        return False, "Could not read the after-sign-in launcher. Select Start after sign-in to repair it."
     if _is_true(_value_for_key(content, "Hidden")):
-        return False
+        return False, ""
     if str(_value_for_key(content, "X-GNOME-Autostart-enabled")).lower() == "false":
-        return False
-    return True
+        return False, ""
+    try:
+        command = shlex.split(_value_for_key(content, "Exec") or "")
+        try_exec = _value_for_key(content, "TryExec")
+        if FLATPAK_INFO.is_file():
+            expected = shlex.split(_value_for_key(_flatpak_entry(), "Exec"))
+            valid = command == expected and try_exec in (None, "/usr/bin/flatpak")
+        else:
+            valid = bool(command and shutil.which(command[0]) and (not try_exec or shutil.which(try_exec))
+                         and any(flag in command for flag in (TRAY_AGENT_ARG, START_IN_TRAY_ARG)))
+    except (OSError, ValueError, configparser.Error):
+        valid = False
+    if not valid:
+        return False, "The after-sign-in launcher is invalid or points to a different installation. Select Start after sign-in to repair it."
+    return True, ""
 
 
 def _autostart_content(source):
@@ -176,6 +195,9 @@ def set_enabled(enabled):
     try:
         if enabled:
             enable()
+            ready, message = status()
+            if not ready:
+                return message or "Could not verify the after-sign-in launcher."
         else:
             disable()
     except (OSError, ValueError, configparser.Error) as exc:

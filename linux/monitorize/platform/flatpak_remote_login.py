@@ -12,8 +12,7 @@ APP_ID = 'com.vinnavan.monitorize'
 ENTRY = '/usr/libexec/monitorize/remote-login/entry.py'
 HELPER = '/usr/libexec/monitorize/monitorize-system-setup'
 INSTALL_MESSAGE = (
-    'Install the Monitorize Remote Login host support to use login-screen streaming from Flatpak. '
-    'Install monitorize-vkms separately when required.'
+    'Monitorize Flatpak could not reach its Remote Login host support. Refresh startup status to check the bundled setup.'
 )
 
 # Read only ownership fields from the root-owned record. Older native packages
@@ -65,14 +64,14 @@ def host_command():
     return [spawn, '--host', '--directory=/']
 
 
-def _invoke(action, *args, payload=None, timeout=15):
+def _invoke(action, *args, payload=None, timeout=15, entry=None):
     try:
         command = host_command()
         host_config = os.environ.get('HOST_XDG_CONFIG_HOME', '')
         if action == 'setup-controller' and Path(host_config).is_absolute():
             command.append(f'--env=XDG_CONFIG_HOME={host_config}')
         result = subprocess.run(
-            [*command, '/usr/bin/python3', '-I', ENTRY, action, *args],
+            [*command, '/usr/bin/python3', '-I', entry or ENTRY, action, *args],
             input='' if payload is None else json.dumps(payload),
             capture_output=True, text=True, timeout=timeout, check=False,
         )
@@ -84,8 +83,29 @@ def _invoke(action, *args, payload=None, timeout=15):
         return {'success': False, 'message': INSTALL_MESSAGE}
 
 
-def setup_status():
-    status = _invoke('setup-status', timeout=6)
+def _boot_bundle_entry():
+    from monitorize.platform.system_setup import FLATPAK_HOST_SETUP_REL, flatpak_host_setup_paths
+
+    paths = flatpak_host_setup_paths()
+    local = Path('/app') / FLATPAK_HOST_SETUP_REL
+    if paths and all((local / name).is_file() for name in
+                     ('remote-login-bootstrap.py', 'remote-login.tar.gz', 'remote-login.sha256')):
+        return str(Path(paths[1]) / 'remote-login-bootstrap.py')
+    return None
+
+
+def setup_status(*, desktop_backend='vkms'):
+    status = _invoke('setup-status-compositor' if desktop_backend == 'compositor' else 'setup-status', timeout=6)
+    if desktop_backend == 'compositor' and status.get('success') is False:
+        status = _invoke('setup-status', timeout=6)
+    if desktop_backend == 'compositor' and not status.get('available') and not status.get('enabled'):
+        entry = _boot_bundle_entry()
+        if entry and status.get('reason') not in ('enrollment_conflict', 'invalid_enrollment'):
+            bundled = _invoke('status', entry=entry, timeout=6)
+            if bundled.get('install_bundled'):
+                status = bundled
+            elif status.get('success') is False:
+                status = bundled
     defaults = dict(available=False, live_available=False, live_message=INSTALL_MESSAGE, enabled=False,
                     create_login_virtual_display=False, display_idle_timeout_seconds=20,
                     login_display_policy_available=False, reason='host_support_missing', protocols={},
@@ -127,7 +147,12 @@ def controller_request(action, payload=None):
         arch, branch = (metadata.get('Instance', key) for key in ('arch', 'branch'))
     except (OSError, ValueError, configparser.Error):
         return {'success': False, 'message': 'The current Monitorize Flatpak deployment could not be identified.'}
-    return _invoke('setup-controller', action, arch, branch, payload=payload, timeout=90)
+    result = _invoke('setup-controller', action, arch, branch, payload=payload, timeout=90)
+    if result.get('message') == INSTALL_MESSAGE and not result.get('success'):
+        entry = _boot_bundle_entry()
+        if entry:
+            return _invoke('setup-controller', action, arch, branch, payload=payload, timeout=90, entry=entry)
+    return result
 
 
 def authorized_command(action, *arguments, terminal=False):

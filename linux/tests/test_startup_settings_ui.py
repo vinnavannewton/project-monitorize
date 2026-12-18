@@ -336,6 +336,13 @@ with tempfile.TemporaryDirectory() as d:
             page.setProperty('loginAfterBootDisable',1)
             backend.remoteLoginSetupFinished.emit({'success':True});settle()
             assert login_state[0] and login.property('checked') and not primary.property('enabled')
+            isolated_settings.save_startup_feedback({'success':False,'message':'Authorization failed'})
+            e=QQmlExpression(qmlContext(page),page,'refreshStartup()');e.evaluate();settle()
+            assert login.property('checked') and prop('startupError')=='Authorization failed'
+            with patch('monitorize.desktop.backend.autostart.set_enabled',return_value='') as retry:
+                QMetaObject.invokeMethod(login,'clicked');settle()
+                retry.assert_called_once_with(True)
+            assert prop('startupError')==''
             # External asset repairs can be rechecked without navigating away.
             status.return_value={'available':False,'enabled':False,'supported':True,'message':'Installed host VERSION and manifest disagree'}
             e=QQmlExpression(qmlContext(page),page,'refreshStartup()');e.evaluate();settle()

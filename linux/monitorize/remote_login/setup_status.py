@@ -63,6 +63,7 @@ def enrollment(*, profile_variant='flatpak'):
         return {**state, 'reason': 'enrollment_conflict',
                 'message': 'Remote login belongs to another local account.'}
     state['profile_variant'] = getattr(settings, 'profile_variant', 'native')
+    state['desktop_backend'] = getattr(settings, 'desktop_backend', 'vkms')
     state['enrollment_enabled'] = settings.enabled
     if state['profile_variant'] != profile_variant:
         return {**state, 'reason': 'enrollment_conflict',
@@ -78,20 +79,28 @@ def enrollment(*, profile_variant='flatpak'):
                 display_idle_timeout_seconds=settings.display_idle_timeout_seconds)
 
 
-def status(*, profile_variant='flatpak', source_install=False):
+def status(*, profile_variant='flatpak', source_install=False, requested_desktop_backend='vkms'):
     """Read enrollment metadata without contacting or activating a service."""
     from monitorize.remote_login.display_managers import manager_capabilities
     capability=manager_capabilities()
     from monitorize.platform.remote_login_host import host_readiness
-    host=host_readiness()
+    enrolled = enrollment(profile_variant=profile_variant)
+    desktop_backend = (enrolled.get('desktop_backend', 'vkms') if enrolled.get('enabled')
+                       else requested_desktop_backend)
+    requires_vkms = desktop_backend != 'compositor' or enrolled.get('create_login_virtual_display',False)
+    host=host_readiness() if requires_vkms else host_readiness(requires_vkms=False)
     repair=('Use Repair remote login in Settings to install matching service files with administrator authorization.'
             if source_install else 'Verify or restore the Monitorize native package through your package manager, then refresh startup status. Reinstalling VKMS does not restore Monitorize package files.')
-    live=host_readiness(require_live=True)
+    live=host_readiness(require_live=True) if requires_vkms else host
     result={'available':host['available'],'live_available':bool(live['available'] and capability['supported']),
             'live_message':live['message'],'enabled':False,'create_login_virtual_display':False,'login_display_policy_available':login_display_policy_available(),'display_idle_timeout_seconds':20,'reason':host['reason'],'protocols':host['protocols'],
             'supported':capability['supported'],'manager':capability['manager'],
             'compositor':capability['compositor'],'validated':capability['validated'],
             'message':capability['message'] if host['available'] else host['message']}
+    if (not requires_vkms and capability['manager']=='sddm.service'
+            and capability.get('display_server')=='wayland' and capability['compositor']!='kde'):
+        message='Existing-display Remote Login on SDDM requires X11 or KWin.'
+        result.update(supported=False,live_available=False,message=message,live_message=message)
     if host['reason'] in ('missing_assets', 'invalid_assets'):
         result['message']=host['message'] + '. ' + repair
     if host['available']:
@@ -127,7 +136,7 @@ def status(*, profile_variant='flatpak', source_install=False):
         if not current:
             result.update(available=False, reason='service_update_required',
                           message='Install the matching remote-login service update before setup. '+repair)
-    if result['available'] and capability['manager'] == 'lightdm.service':
+    if requires_vkms and result['available'] and capability['manager'] == 'lightdm.service':
         from monitorize.platform.remote_login_host import _constant, _read
         runtime = Path('/usr/lib/monitorize-vkms/monitorize_vkms/boot_runtime.py')
         try:
@@ -138,9 +147,10 @@ def status(*, profile_variant='flatpak', source_install=False):
             result.update(available=False, live_available=False, reason='host_incompatible',
                           message='Install the matching monitorize-vkms update for LightDM remote login.')
     result['existing_login_display_only'] = capability['manager'] in ('sddm.service', 'lightdm.service') and capability.get('display_server') == 'x11'
-    enrolled = enrollment(profile_variant=profile_variant)
     manager = enrolled.pop('manager', None)
     result.update(enrolled, flatpak_profile_supported=False)
+    result['requested_desktop_backend'] = desktop_backend
+    result['requires_vkms'] = requires_vkms
     if 'reason' in enrolled:
         result['available'] = False
     elif manager is not None and manager != capability['manager']:

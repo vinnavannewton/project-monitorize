@@ -307,6 +307,7 @@ class MonitorizeBackend(QObject):
     virtualDisplayCleanupFinished = pyqtSignal(bool, str)
     uiVisibleChanged = pyqtSignal(bool)
     systemSetupFinished = pyqtSignal("QVariantMap")
+    systemSetupProgressReady = pyqtSignal("QVariantMap")
     firewallScopeReady = pyqtSignal('QVariantMap')
     systemSetupAttentionChanged = pyqtSignal()
     _firewallScopeWorkerFinished = pyqtSignal(int, object)
@@ -409,6 +410,8 @@ class MonitorizeBackend(QObject):
         self._pending_session_start = False
         self._pending_listeners_only = False
         self._listen_on_open_attempted = False
+        self._compositor_start_pending = False
+        self._compositor_ready = False
         self._session_start_generation = 0
         self._sunshineChoicesWorkerFinished.connect(self._finish_sunshine_choices)
         self._system_setup_timeout = QTimer(self)
@@ -737,19 +740,25 @@ class MonitorizeBackend(QObject):
     def configureRemoteLogin(self, enabled):
         if self._remote_setup_busy or self._closing:return
         if self.applyingConfiguration or self.systemSetupRunning:
-            self.remoteLoginSetupFinished.emit({"success":False,"message":"Wait for Apply or Restart to finish before changing remote-login setup."})
+            self._report_startup_result({"success":False,"message":"Wait for Apply or Restart to finish before changing remote-login setup."})
             return
         if enabled and str(load_display_settings().get('sunshine_capture','auto')).strip().lower() not in ('auto','kms'):
             message='Select KMS or Monitorize Auto in Sunshine settings before enabling Start at boot.'
-            self.remoteLoginSetupFinished.emit({'success':False,'message':message})
+            self._report_startup_result({'success':False,'message':message})
             self.remoteLoginSetupBlocked.emit(message)
             return
         if getattr(self,'_live_setup',None) is None:
             from monitorize.desktop.remote_login_setup import RemoteLoginSetupCoordinator
             self._live_setup=RemoteLoginSetupCoordinator(self)
-            self._live_setup.finished.connect(self.remoteLoginSetupFinished.emit)
+            self._live_setup.finished.connect(self._report_startup_result)
             self._live_setup.interruptionRequested.connect(self.recoveryDecisionRequested.emit)
         self._live_setup.begin(enabled)
+
+    def _report_startup_result(self, result):
+        from monitorize.config.settings import save_startup_feedback
+
+        save_startup_feedback(result)
+        self.remoteLoginSetupFinished.emit(result)
 
     @pyqtSlot()
     def switchRemoteLoginProfile(self):
@@ -862,10 +871,34 @@ class MonitorizeBackend(QObject):
     def _remote_login_changed(self):
         if self._closing:
             return
-        error = self._remote_login.message if self._remote_login.status.get('state') in ('error', 'unavailable') else ""
-        if error and error != self._observed_remote_error:
+        if getattr(self._remote_login,'compositor_variant',None):
+            ready=self._remote_login.status.get('compositor_ready') is True
+            if self._compositor_ready and not ready:
+                if self.sessionRunning or self.session.busy:
+                    self._compositor_start_pending=True
+                    self._listen_on_open_attempted=False
+                self.session.stop()
+            self._compositor_ready=ready
+            if ready and self._compositor_start_pending:
+                self.startConfiguredListeners()
+        status = self._remote_login.status
+        error = self._remote_login.message if status.get('state') in ('error', 'unavailable') else ""
+        previous_error = self._observed_remote_error
+        recovered = status.get('listening') is True and not error
+        if previous_error and recovered:
+            changed = False
+            if self._display_errors.get(1) == previous_error:
+                del self._display_errors[1]
+                changed = True
+            if previous_error in self._session_errors:
+                self._session_errors.remove(previous_error)
+                changed = True
+            if changed:
+                self.sessionErrorChanged.emit()
+        if error and error != previous_error:
             self._remember_session_error(error)
-        self._observed_remote_error = error
+        if error or recovered:
+            self._observed_remote_error = error
         self.remoteLoginChanged.emit()
         self.sessionChanged.emit()
         self.streamingStatusChanged.emit(self.streamingStatus)
@@ -1046,9 +1079,14 @@ class MonitorizeBackend(QObject):
             return
         if self._listen_on_open_attempted or self._closing:
             return
+        compositor_handoff=bool(getattr(getattr(self,'_remote_login',None),'compositor_variant',None))
+        if compositor_handoff and (not self._compositor_ready or self.session.busy):
+            self._compositor_start_pending=True
+            return
+        self._compositor_start_pending=False
         self._listen_on_open_attempted = True
         if (self._streaming_backend != "sunshine"
-                or not (getattr(self.session, "mode", "Extend") == "Mirror" or self.session.has_client_cards())):
+                or not (compositor_handoff or getattr(self.session, "mode", "Extend") == "Mirror" or self.session.has_client_cards())):
             return
         self._pending_listeners_only = getattr(self.session, "mode", "Extend") != "Mirror"
         if interactive and self._pending_listeners_only:
@@ -1074,6 +1112,13 @@ class MonitorizeBackend(QObject):
         if self.virtualDisplayCleanupRunning:
             return
         config = self.session.configuration()
+        compositor_handoff=bool(getattr(getattr(self,'_remote_login',None),'compositor_variant',None))
+        if compositor_handoff and not self._compositor_ready:
+            self.streaming._set_status('Waiting for Remote Login to release the login-screen stream.')
+            return
+        if compositor_handoff and config['display_type']=='Extend' and config['virtual_display_creator']!='native':
+            self.streaming._set_error('Choose Compositor for this Remote Login enrollment, or disable Start at boot before switching to VKMS.')
+            return
         if (config["display_type"] == "Extend"
                 and config["virtual_display_creator"] == "vkms"):
             if not checked:
@@ -1086,11 +1131,17 @@ class MonitorizeBackend(QObject):
                 and not self.ensureNativeCompositor()):
             return
         self._cancel_settings_open()
-        self.session.start(listeners_only=self._pending_listeners_only)
+        if compositor_handoff:
+            self.session.start(listeners_only=self._pending_listeners_only, compositor_handoff=True)
+        else:
+            self.session.start(listeners_only=self._pending_listeners_only)
         self._pending_listeners_only = False
 
     @pyqtSlot()
     def stopSession(self):
+        if getattr(self,'_compositor_start_pending',False):
+            self._compositor_start_pending=False
+            self._listen_on_open_attempted=True
         self._session_start_generation += 1
         self._desktop_fallback_generation += 1
         self._kms_authorization.cancel()
@@ -1558,6 +1609,33 @@ class MonitorizeBackend(QObject):
         if enable_kms_bridge:
             kwargs['_enable_kms_bridge'] = True
         self.startSystemSetup(enable_input, enable_firewall, **kwargs)
+
+    @pyqtSlot()
+    def refreshSystemSetupProgress(self):
+        request_id = self._system_setup_request_id
+
+        def work():
+            from monitorize.platform.setup_state import read_receipt
+
+            progress = {}
+            try:
+                receipt = read_receipt(os.getuid())
+                if receipt and (receipt['request_id'] == request_id if request_id else receipt['phase'] == 'running'):
+                    actions = receipt['actions']
+                    progress = {
+                        'total': len(receipt['selected']),
+                        'finished': sum(action['state'] in ('succeeded', 'failed') for action in actions.values()),
+                        'current': next((name for name in receipt['selected']
+                                         if actions[name]['state'] == 'started'), ''),
+                    }
+            except (OSError, ValueError):
+                pass
+            try:
+                self.systemSetupProgressReady.emit(progress)
+            except RuntimeError:
+                pass  # The window closed while reading the receipt.
+
+        self._background_executor.submit(work)
 
     @pyqtSlot(bool, bool, result="QVariantMap")
     def applySystemSetup(self, enable_input: bool, enable_firewall: bool):
@@ -2608,7 +2686,21 @@ class MonitorizeBackend(QObject):
 
     @pyqtSlot(bool, result=str)
     def setAutostartEnabled(self, enabled):
-        return autostart.set_enabled(enabled)
+        from monitorize.config.settings import save_startup_feedback
+
+        error = autostart.set_enabled(enabled)
+        save_startup_feedback({'success': not error, 'message': error})
+        return error
+
+    @pyqtSlot(result='QVariantMap')
+    def startupFeedback(self):
+        from monitorize.config.settings import load_startup_feedback
+
+        feedback = load_startup_feedback()
+        _, launcher_error = autostart.status()
+        if not feedback['error']:
+            feedback['error'] = launcher_error
+        return feedback
 
     @pyqtProperty(bool, notify=virtualDisplayCleanupChanged)
     def virtualDisplayCleanupRunning(self):
@@ -3019,7 +3111,7 @@ class MonitorizeBackend(QObject):
         QTimer.singleShot(0, resume)
 
     def _launch_preset_checked(self, index, checked=False):
-        if getattr(self, "remoteLoginEnabled", False):
+        if getattr(self, "remoteLoginEnabled", False) or getattr(getattr(self,'_remote_login',None),'compositor_variant',None):
             self._set_preset_launch_status("Disable remote login at boot before starting a manual preset.")
             return
         if self._closing:

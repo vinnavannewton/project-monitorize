@@ -2,14 +2,31 @@
 import os
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from monitorize.platform.login_capture_probe import (
-    session_phase, find_boot_output, build_config, validate_identity,
+    session_phase, find_boot_output, build_config, read_sessions, validate_identity,
 )
 
 
 class LoginCaptureProbeTest(unittest.TestCase):
+    def test_retries_when_a_session_disappears_between_logind_calls(self):
+        vanished = subprocess.CalledProcessError(1, 'loginctl')
+        with patch('monitorize.platform.login_capture_probe.list_session_ids',
+                   side_effect=[['c1','8'], ['c1']]), \
+             patch('monitorize.platform.login_capture_probe._loginctl',
+                   side_effect=[vanished, 'Id=c1\nUser=962\nSeat=seat0\nClass=greeter\n']):
+            self.assertEqual(session_phase(read_sessions()), 'greeter')
+
+    def test_fails_closed_when_session_inspection_fails_without_inventory_change(self):
+        with patch('monitorize.platform.login_capture_probe.list_session_ids', return_value=['c1']), \
+             patch('monitorize.platform.login_capture_probe._loginctl',
+                   side_effect=subprocess.CalledProcessError(1, 'loginctl')):
+            with self.assertRaises(subprocess.CalledProcessError):
+                read_sessions()
+
     def test_greeter_is_distinct_from_user_and_lock(self):
         self.assertEqual(session_phase([{'seat': 'seat0', 'class': 'greeter'}]), 'greeter')
         self.assertEqual(session_phase([{'seat': 'seat0', 'class': 'user', 'uid': 1000}]), 'user')

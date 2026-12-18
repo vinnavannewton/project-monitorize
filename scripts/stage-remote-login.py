@@ -21,11 +21,13 @@ from monitorize.remote_login.capability import engine_launch_error, exact_kms_en
 from monitorize.platform.remote_login_host import REQUIRED_PROTOCOLS, _constant, compatible_host_version
 
 
-def prepare(destination,binary,assets,*,vkms_source=None,for_flatpak=False,announce=True):
+def prepare(destination,binary,assets,*,vkms_source=None,for_flatpak=False,compositor_only=False,announce=True):
     if os.geteuid()==0:raise ValueError('Stage as your normal user, without sudo.')
     destination=Path(destination).absolute();binary=Path(binary).resolve(strict=True);assets=Path(assets).resolve(strict=True)
     if not exact_kms_engine(binary):raise ValueError('Select the built Monitorize engine with exact KMS output support.')
     if not (assets/'web').is_dir():raise ValueError('Select Sunshine assets containing web/.')
+    if compositor_only and vkms_source is not None:
+        raise ValueError('A compositor-only bundle cannot include VKMS host files.')
     if for_flatpak:
         if vkms_source is not None:
             raise ValueError('Install monitorize-vkms separately when staging Flatpak Remote Login host support.')
@@ -103,14 +105,21 @@ def prepare(destination,binary,assets,*,vkms_source=None,for_flatpak=False,annou
     if announce:
         print('Prepared service assets:',destination)
         print('No system files, capabilities, services or display settings were changed.')
-        print('Host monitorize-vkms boot-display protocol v1 must be installed before enrollment.')
+        if not compositor_only:
+            print('Host monitorize-vkms boot-display protocol v1 must be installed before enrollment.')
         print('Before installation: stop streaming and fully quit Monitorize from its tray menu.')
         print('Then run (these commands work from any directory):')
-        units=['monitorize-vkms.service']
+        units=[]
+        if any((Path(directory)/'monitorize-vkms.service').is_file() for directory in ('/etc/systemd/system','/usr/lib/systemd/system')):
+            units.append('monitorize-vkms.service')
         if any((Path(directory)/'monitorize-remote-login.service').is_file() for directory in ('/etc/systemd/system','/usr/lib/systemd/system')):
             units.insert(0,'monitorize-remote-login.service')
-        print(shlex.join(['sudo','systemctl','stop',*units]))
-        print(shlex.join(['sudo','/usr/bin/python3','-I',str(ROOT/'scripts/install-remote-login-assets.py'),'--stage',str(destination)]))
+        if units:
+            print(shlex.join(['sudo','systemctl','stop',*units]))
+        install=['sudo','/usr/bin/python3','-I',str(ROOT/'scripts/install-remote-login-assets.py'),'--stage',str(destination)]
+        if compositor_only:
+            install.append('--compositor-only')
+        print(shlex.join(install))
         if for_flatpak:
             print('After installing host support, open Monitorize with: flatpak run com.vinnavan.monitorize')
     return destination
@@ -123,8 +132,9 @@ if __name__=='__main__':
     parser.add_argument('--assets',default=str(ROOT/'external/sunshine/build/assets'))
     parser.add_argument('--vkms-source',help='Include host Python support only; never rebuilds/replaces the kernel module.')
     parser.add_argument('--for-flatpak',action='store_true',help='Check a native engine for the Flatpak Remote Login host installation.')
+    parser.add_argument('--compositor-only',action='store_true',help='Print installation instructions for an existing login-screen display and a compositor-native desktop.')
     args=parser.parse_args()
     # prepare() owns creation and cleanup; a random name avoids reusing an old bundle.
     output=args.output or str(Path(tempfile.gettempdir())/('monitorize-remote-login-'+secrets.token_hex(8)))
-    try:prepare(output,args.sunshine,args.assets,vkms_source=args.vkms_source,for_flatpak=args.for_flatpak)
+    try:prepare(output,args.sunshine,args.assets,vkms_source=args.vkms_source,for_flatpak=args.for_flatpak,compositor_only=args.compositor_only)
     except (ValueError,OSError) as error:parser.exit(1,str(error)+'\n')

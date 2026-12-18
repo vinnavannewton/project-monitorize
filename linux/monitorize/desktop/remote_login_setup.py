@@ -36,6 +36,9 @@ class RemoteLoginSetupCoordinator(QObject):
             status=remote_login_setup_status()
             if enabled and not status.get('live_available'):
                 raise ValueError(status.get('live_message') or 'Matching live-enrollment service support is required.')
+            if (enabled and status.get('requested_desktop_backend') == 'compositor'
+                    and self.backend.streaming.streaming_backend != 'sunshine'):
+                raise ValueError('Select Sunshine streaming before enabling compositor Remote Login.')
             session=self.backend.session;runtime=session.client_runtime
             if session.busy:raise ValueError('Wait for display cleanup before changing startup settings.')
             remote=getattr(self.backend,'_remote_login',None)
@@ -194,6 +197,9 @@ class RemoteLoginSetupCoordinator(QObject):
                           'message':'Remote-login setup stopped. Saved startup settings are retained.'});return
         if not result.get('success') or not result.get('controller_configured'):
             self._finish({**result,'success':False,'partial':bool(result.get('partial') or result.get('configured'))});return
+        if result.get('reboot_required'):
+            self._finish(result)
+            return
         if result.get('uid')!=os.getuid() or not result.get('session'):
             self._finish({**result,'success':False,'partial':True,'message':'Remote login is saved, but its desktop context could not be verified. Retry setup.'});return
         self._root_result=result;self._deadline=time.monotonic()+60

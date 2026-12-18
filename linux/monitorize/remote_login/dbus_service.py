@@ -13,6 +13,7 @@ from .logind import CallerAuthenticationError
 NAME='io.github.vinnavannewton.MonitorizeRemoteLogin1'
 PATH='/io/github/vinnavannewton/MonitorizeRemoteLogin1'
 INTERFACE=NAME
+COMPOSITOR_DESKTOP_PROTOCOL = 1
 
 
 class Rejected(dbus.DBusException):
@@ -78,6 +79,10 @@ class ExportedService(dbus.service.Object):
 
     @dbus.service.method(INTERFACE,in_signature='',out_signature='s',sender_keyword='sender')
     def AcquireDesktop(self,sender=None):return self._invoke(self.core.acquire,str(sender))
+
+    @dbus.service.method(INTERFACE,in_signature='',out_signature='s',sender_keyword='sender')
+    def CheckCompositorDesktop(self,sender=None):
+        return self._invoke(self.core.check_compositor_desktop,str(sender))
 
     @dbus.service.method(INTERFACE,in_signature='ss',out_signature='s',sender_keyword='sender')
     def PrepareDesktop(self,generation,descriptor,sender=None):

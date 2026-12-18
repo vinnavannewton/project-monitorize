@@ -50,6 +50,17 @@ def list_session_ids(run=_loginctl):
 
 def read_sessions():
     ids = list_session_ids()
+    try:
+        return _read_session_properties(ids)
+    except subprocess.CalledProcessError:
+        # A short-lived session can disappear between the two loginctl calls.
+        current = list_session_ids()
+        if set(current) == set(ids):
+            raise
+        return _read_session_properties(current)
+
+
+def _read_session_properties(ids):
     if not ids:
         return []
     report = _loginctl(['/usr/bin/loginctl', 'show-session', '--no-pager', '--all',

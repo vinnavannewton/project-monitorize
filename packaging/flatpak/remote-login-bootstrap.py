@@ -1,0 +1,184 @@
+"""Install the offline Flatpak boot payload through Monitorize host setup."""
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+ASSETS = Path(__file__).resolve().parent
+LIBRARY = 'usr/lib/monitorize-remote-login'
+SETUP = Path('/etc/monitorize/remote-login.json')
+ENTRY = Path('/usr/libexec/monitorize/remote-login/entry.py')
+DEPLOYER = 'usr/libexec/monitorize/remote-login/deploy.py'
+RECEIPT = Path('/usr/share/monitorize/remote-login/flatpak-payload.sha256')
+ACTION = 'enable-compositor-flatpak'
+
+
+def digest(assets):
+    value = (assets / 'remote-login.sha256').read_text().strip()
+    if not re.fullmatch('[a-f0-9]{64}', value):
+        raise ValueError('The bundled Remote Login checksum is invalid.')
+    return value
+
+
+def host_prerequisites():
+    try:
+        import dbus
+        from gi.repository import GLib
+    except (ImportError, ValueError) as error:
+        raise RuntimeError('The host needs Python D-Bus and PyGObject (GLib) for login-screen streaming.') from error
+    if not Path('/run/systemd/system').is_dir():
+        raise RuntimeError('Login-screen streaming needs a systemd host.')
+
+
+def capability():
+    from monitorize.remote_login.display_managers import manager_capabilities
+
+    result = manager_capabilities()
+    if (result['manager'] == 'sddm.service' and result.get('display_server') == 'wayland'
+            and result['compositor'] != 'kde'):
+        result.update(supported=False, message='Existing-display Remote Login on SDDM requires X11 or KWin.')
+    return result
+
+
+def status():
+    from monitorize.remote_login.setup_status import enrollment
+
+    if not (ASSETS / 'remote-login.tar.gz').is_file():
+        raise ValueError('This Flatpak is missing its bundled Remote Login support.')
+    host_prerequisites()
+    state = enrollment()
+    if state.get('reason'):
+        return state
+    if state.get('enrollment_enabled'):
+        return dict(state, reason='host_support_in_use',
+                    message='Disable Start at login screen before replacing the installed host support.')
+    if ENTRY.exists() and not RECEIPT.is_file():
+        return dict(reason='host_support_external',
+                    message='Update the existing Remote Login host support through its original installer.')
+    result = capability()
+    if not result['supported']:
+        return result
+    return dict(result, **state, success=True, available=True, live_available=True,
+                install_bundled=True, requested_desktop_backend='compositor', requires_vkms=False,
+                existing_login_display_only=result.get('display_server') == 'x11',
+                message='Monitorize will install its bundled Remote Login support after administrator approval.')
+
+
+def unpack(assets, directory, expected):
+    archive = assets / 'remote-login.tar.gz'
+    fd = os.open(archive, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, 'rb') as source, tempfile.TemporaryFile() as snapshot:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 256 * 1024 * 1024:
+            raise ValueError('Invalid bundled Remote Login archive.')
+        sha = hashlib.sha256()
+        remaining = info.st_size
+        while remaining:
+            block = source.read(min(remaining, 1024 * 1024))
+            if not block:
+                raise ValueError('Bundled Remote Login archive is truncated.')
+            remaining -= len(block)
+            sha.update(block)
+            snapshot.write(block)
+        if sha.hexdigest() != expected:
+            raise ValueError('Bundled Remote Login archive checksum mismatch.')
+        snapshot.seek(0)
+        total = 0
+        with tarfile.open(fileobj=snapshot, mode='r:gz') as bundle:
+            for index, member in enumerate(bundle):
+                path = PurePosixPath(member.name)
+                total += member.size
+                if (index >= 10000 or total > 512 * 1024 * 1024 or member.size < 0
+                        or not member.isfile() or path.is_absolute() or '..' in path.parts):
+                    raise ValueError('Unexpected bundled Remote Login archive member.')
+                target = directory.joinpath(*path.parts)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with bundle.extractfile(member) as incoming, target.open('xb') as output:
+                    shutil.copyfileobj(incoming, output)
+                target.chmod(0o644)
+
+
+def install(assets, uid, *, configure_input=None):
+    """Install and enroll under the existing system setup lock."""
+    if os.geteuid() != 0 or type(uid) is not int or uid <= 0:
+        raise PermissionError('Authorize bundled Remote Login installation through Monitorize.')
+    host_prerequisites()
+    checksum = digest(assets)
+    with tempfile.TemporaryDirectory(prefix='monitorize-boot-') as temporary:
+        stage = Path(temporary)
+        unpack(assets, stage, checksum)
+        spec = importlib.util.spec_from_file_location('monitorize_boot_deployer', stage / DEPLOYER)
+        deployer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(deployer)
+        deployer.validate_bundle(stage, compositor_only=True)
+        (stage / RECEIPT.relative_to('/')).write_text(checksum + '\n')
+        sys.path.insert(0, str(stage / LIBRARY))
+        from monitorize.remote_login.enrollment import _groups, _no_engines, enable
+        from monitorize.remote_login.live_setup import setup_lock
+        from monitorize.remote_login.settings import read_settings
+        from monitorize.remote_login.capability import ENGINE, engine_launch_error
+
+        manager = capability()
+        if not manager['supported']:
+            raise RuntimeError(manager['message'])
+        with setup_lock():
+            if SETUP.exists():
+                enrolled = read_settings()
+                if (enrolled.uid != uid or enrolled.profile_variant != 'flatpak' or enrolled.enabled
+                        or enrolled.create_login_virtual_display):
+                    raise PermissionError('Existing Remote Login enrollment must be disabled and owned by this Flatpak account.')
+            if ENTRY.exists() and not RECEIPT.is_file():
+                raise RuntimeError('Update existing Remote Login files through their original installer.')
+            _no_engines()
+            installer = deployer.Installer()
+            for item in stage.rglob('*'):
+                target = Path('/') / item.relative_to(stage)
+                if item.is_file() and target.is_file() and deployer.package_owner(target):
+                    raise RuntimeError(f'Update the package that owns {target} before using bundled Remote Login.')
+            backup = installer.install(stage)
+            try:
+                error = engine_launch_error(ENGINE)
+                if error:
+                    raise RuntimeError(error)
+                try:
+                    _groups()
+                except RuntimeError:
+                    if configure_input is None:
+                        raise
+                    configure_input()
+                result = enable(uid, profile_variant='flatpak', desktop_backend='compositor')
+            except Exception as error:
+                if SETUP.exists() and read_settings().enabled:
+                    return dict(success=False, configured=True, message=str(error), action=ACTION)
+                installer.rollback(backup, failed_install=True)
+                raise
+            return dict(result, action=ACTION)
+
+
+def main():
+    if os.geteuid() == 0:
+        raise PermissionError('Use the authorized Monitorize host setup for installation.')
+    sys.path.insert(0, str(ASSETS / 'host-python'))
+    if sys.argv[1:] == ['status']:
+        print(json.dumps(status()))
+        return 0
+    if len(sys.argv) == 5 and sys.argv[1] == 'setup-controller':
+        from monitorize.remote_login.controller import dispatch
+        return dispatch(*sys.argv[2:])
+    raise ValueError('Unsupported bundled Remote Login command.')
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, RuntimeError, ImportError, subprocess.SubprocessError) as error:
+        print(json.dumps(dict(success=False, message=str(error))))
+        sys.exit(1)

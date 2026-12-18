@@ -15,6 +15,8 @@ Item {
     property bool settingsAutostartEnabled: false
     property string settingsError: ""
     property string startupNotice: ""
+    property var startupFeedbackData: ({})
+    readonly property string startupError: settingsError || startupFeedbackData.error || ""
     property bool savingTimeout: false
     property string timeoutNotice: ""
     property bool timeoutFailed: false
@@ -39,6 +41,7 @@ Item {
     }
     function refreshStartup() {
         bootStatus = backend.getRemoteLoginSetupStatus()
+        startupFeedbackData = backend.startupFeedback()
         settingsLoading = true
         settingsAutostartEnabled = backend.isAutostartEnabled()
         savedTimeout = backend.getDisplayIdleTimeout()
@@ -121,9 +124,10 @@ Item {
     }
 
     function selectStartupMode(mode) {
-        if (settingsLoading || backend.remoteLoginSetupBusy || startupMode === mode) return
+        if (settingsLoading || backend.remoteLoginSetupBusy || (startupMode === mode && !startupError)) return
         settingsError = ""
         startupNotice = ""
+        startupFeedbackData = ({})
         if (mode === 2 || bootStatus.enabled === true) {
             loginAfterBootDisable = mode === 2 ? -1 : mode
             pendingBootAction = mode === 2 ? 1 : 0
@@ -349,7 +353,7 @@ Item {
                     StartupHelp {
                         objectName: "loginScreenVirtualDisplayHelp"
                         hoverOnly: true
-                        helpText: "For headless setups with no physical monitor connected."
+                        helpText: "For headless setups with no physical monitor connected. Requires Monitorize VKMS."
                     }
                     Item { Layout.fillWidth: true }
                 }
@@ -416,12 +420,16 @@ Item {
                 }
                 SelectableMessage {
                     objectName: "startupErrorMessage"
-                    text: page.settingsError; visible: text.length > 0
+                    text: page.startupError; visible: text.length > 0
                     color: theme.errorText; Layout.fillWidth: true; wrapMode: Text.WordWrap
                 }
                 SelectableMessage {
                     objectName: "startupNoticeText"
-                    text: backend.remoteLoginSetupBusy && !page.savingTimeout ? (backend.remoteLoginSetupProgress || "Applying startup settings…") : page.startupNotice
+                    text: backend.remoteLoginSetupBusy && !page.savingTimeout
+                          ? (backend.remoteLoginSetupProgress || "Applying startup settings…")
+                          : page.startupNotice || (page.startupMode === 2 && page.startupFeedbackData.restart_pending
+                                                   ? "Restart to activate login-screen streaming."
+                                                   : page.startupMode === 1 ? "Monitorize is configured to launch in the tray at your next sign-in." : "")
                     visible: text.length > 0
                     color: theme.textSecondary; Layout.fillWidth: true; wrapMode: Text.WordWrap
                 }

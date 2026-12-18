@@ -37,7 +37,9 @@ class Commands:
 
 def configure_next_boot(values,hostname,groups,*,files,commands):
     """Transactional config/enablement; no service start or display-manager restart."""
-    previous={name:commands.enabled(name) for name in (*NEW_UNITS,*OLD_UNITS)}
+    units = (NEW_UNITS if values.get('desktop_backend','vkms') == 'vkms' or values.get('create_login_virtual_display')
+             else ('monitorize-remote-login.service',))
+    previous={name:commands.enabled(name) for name in (*units,*OLD_UNITS)}
     directory=Path('/var/lib/monitorize/remote-login')/str(values['uid'])
     config=build_config(directory,hostname,values['encoder'],values['adapter'])
     replacements={'file_apps':str(APPS),'log_path':str(directory/'logs/boot.log')}
@@ -51,7 +53,7 @@ def configure_next_boot(values,hostname,groups,*,files,commands):
             files.write(f'etc/systemd/system/monitorize-remote-login-{phase}@{values["uid"]}.service.d/10-device-groups.conf',group_line)
         commands.reload()
         for name in OLD_UNITS:commands.disable(name)
-        for name in NEW_UNITS:commands.enable(name)
+        for name in units:commands.enable(name)
     except Exception:
         try:files.rollback()
         except Exception:pass
@@ -155,30 +157,39 @@ def restore_linger(uid,*,commands):
     files.write(record,json.dumps(dict(uid=uid,changed=False,active=False)),0o600)
 
 
-def enable(uid, *, files=None, commands=None, profile_variant='native'):
+def enable(uid, *, files=None, commands=None, profile_variant='native', desktop_backend='vkms'):
     if type(uid) is not int or uid<=0:raise RuntimeError('Select a non-root account.')
-    from .settings import profile_path, require_profile_owner
+    from .settings import DESKTOP_BACKENDS, profile_path, require_profile_owner
+    if desktop_backend not in DESKTOP_BACKENDS:raise ValueError('Unsupported Remote Login desktop backend.')
     account=pwd.getpwuid(uid)
     profile=profile_path(account.pw_dir, profile_variant)
     existing=read_settings() if SETTINGS.exists() else None
     if existing is not None:
         require_profile_owner(existing, uid, profile_variant)
+        if existing.enabled and getattr(existing,'desktop_backend','vkms') != desktop_backend:
+            raise ValueError('Disable Start at boot before switching its desktop display creator.')
     from monitorize.platform.remote_login_host import host_readiness
-    host=host_readiness()
+    requires_vkms=desktop_backend=='vkms' or getattr(existing,'create_login_virtual_display',False)
+    host=host_readiness() if requires_vkms else host_readiness(requires_vkms=False)
     if not host['available']:raise RuntimeError(host['message'])
     from .display_managers import require_manager
     manager=require_manager()
-    for path in (ENGINE,ASSETS,APPS,Path('/usr/lib/systemd/system/monitorize-vkms-boot-display.service')):require_installed(path)
-    sys.path.insert(0,'/usr/lib/monitorize-vkms')
-    from monitorize_vkms import helper
-    from monitorize_vkms import boot_display
-    require_installed(helper.__file__);require_installed(boot_display.__file__)
-    if getattr(helper,'BOOT_DISPLAY_PROTOCOL',0)!=1:
-        raise RuntimeError('Upgrade the installed monitorize-vkms helper to boot-display protocol v1 first.')
-    if getattr(boot_display,'GREETER_ON_DEMAND_PROTOCOL',0)!=1:
-        raise RuntimeError('Install the VKMS host Python update with on-demand greeter protocol v1 first.')
-    if getattr(boot_display,'IDLE_DISPLAY_PROTOCOL',0)!=1:
-        raise RuntimeError('Upgrade the installed Monitorize VKMS host Python support to idle-display protocol v1 first.')
+    if (desktop_backend=='compositor' and not getattr(existing,'create_login_virtual_display',False)
+            and manager['manager']=='sddm.service' and manager.get('display_server')=='wayland'
+            and manager.get('compositor')!='kde'):
+        raise ValueError('Existing-display Remote Login on SDDM requires X11 or KWin.')
+    for path in (ENGINE,ASSETS,APPS):require_installed(path)
+    if requires_vkms:
+        require_installed(Path('/usr/lib/systemd/system/monitorize-vkms-boot-display.service'))
+        sys.path.insert(0,'/usr/lib/monitorize-vkms')
+        from monitorize_vkms import helper, boot_display
+        require_installed(helper.__file__);require_installed(boot_display.__file__)
+        if getattr(helper,'BOOT_DISPLAY_PROTOCOL',0)!=1:
+            raise RuntimeError('Upgrade the installed monitorize-vkms helper to boot-display protocol v1 first.')
+        if getattr(boot_display,'GREETER_ON_DEMAND_PROTOCOL',0)!=1:
+            raise RuntimeError('Install the VKMS host Python update with on-demand greeter protocol v1 first.')
+        if getattr(boot_display,'IDLE_DISPLAY_PROTOCOL',0)!=1:
+            raise RuntimeError('Upgrade the installed Monitorize VKMS host Python support to idle-display protocol v1 first.')
     from .capability import exact_kms_engine
     if not exact_kms_engine(ENGINE):raise RuntimeError('Install Monitorize Sunshine with the exact KMS output protocol first.')
     _no_engines();groups=_groups();commands=commands or Commands()
@@ -215,7 +226,7 @@ def enable(uid, *, files=None, commands=None, profile_variant='native'):
         os.chown(path,uid,account.pw_gid)
     values=dict(schema_version=1,enabled=True,uid=uid,gid=account.pw_gid,username=account.pw_name,
                 home=account.pw_dir,profile=str(profile),profile_variant=profile_variant,
-                manager=manager['manager'],encoder='software',adapter='')
+                manager=manager['manager'],encoder='software',adapter='',desktop_backend=desktop_backend)
     if existing is not None:values.update(encoder=existing.encoder,adapter=existing.adapter,
         create_login_virtual_display=getattr(existing,'create_login_virtual_display',False),
         display_idle_timeout_seconds=getattr(existing,'display_idle_timeout_seconds',20))
@@ -231,8 +242,24 @@ def enable(uid, *, files=None, commands=None, profile_variant='native'):
             except Exception:pass
         raise
     restore_linger(uid,commands=commands)  # Clean up only changes owned by the retired experiment.
-    return dict(success=True,profile_variant=profile_variant,reboot_required=True,
+    if desktop_backend == 'compositor' and not requires_vkms:
+        return start_compositor_supervisor(commands, profile_variant)
+    return dict(success=True,configured=True,profile_variant=profile_variant,desktop_backend=desktop_backend,reboot_required=True,
                 message='Configured for next boot. Enable the desktop controller, then reboot. Existing probe is disabled; no services were started.')
+
+
+def start_compositor_supervisor(commands, profile_variant):
+    result = dict(configured=True, profile_variant=profile_variant, desktop_backend='compositor', reboot_required=True)
+    try:
+        # A freshly installed Flatpak may have just added the system bus policy.
+        commands.run(['/usr/bin/busctl', '--system', 'call', 'org.freedesktop.DBus',
+                      '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'ReloadConfig'])
+        commands.run(['/usr/bin/systemctl', 'start', 'monitorize-remote-login.service'])
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+        return dict(result, success=False, partial=True,
+                    message=f'Login-screen startup is saved, but the desktop supervisor could not start: {error}')
+    return dict(result, success=True,
+                message='Desktop streaming is available after the supervisor verifies this session. Restart to use login-screen streaming.')
 
 
 def disable(uid):
@@ -439,6 +466,10 @@ def configure_login_virtual_display(uid, enabled):
         from .display_managers import manager_capabilities
         if manager_capabilities()['display_server'] == 'x11':
             raise ValueError('X11 greeter remote login requires an existing display.')
+        if getattr(settings,'desktop_backend','vkms') == 'compositor':
+            from monitorize.platform.remote_login_host import host_readiness
+            host=host_readiness()
+            if not host['available']:raise ValueError(host['message'])
     files=RootFiles()
     relative=str(SETTINGS).lstrip('/')
     previous=files._read(files._path(relative))
@@ -448,7 +479,19 @@ def configure_login_virtual_display(uid, enabled):
         raise PermissionError('Remote-login enrollment changed; refresh Settings before retrying.')
     values.pop('login_primary_display',None)
     values['create_login_virtual_display']=enabled
-    files.write(relative,json.dumps(values),previous[1])
+    if getattr(settings,'desktop_backend','vkms') == 'compositor':
+        commands=Commands()
+        unit=NEW_UNITS[0]
+        was_enabled=commands.enabled(unit)
+        try:
+            files.write(relative,json.dumps(values),previous[1])
+            (commands.enable if enabled else commands.disable)(unit)
+        except Exception:
+            files.rollback()
+            (commands.enable if was_enabled else commands.disable)(unit)
+            raise
+    else:
+        files.write(relative,json.dumps(values),previous[1])
     return dict(success=True,reboot_required=True,message='Login-screen display preference saved for the next boot.')
 
 
@@ -488,6 +531,8 @@ def main(action, seconds=None):
     try:
         with setup_lock():
             result={'enable':enable,'enable-live':enable_live,
+                'enable-compositor':lambda uid:enable(uid,desktop_backend='compositor'),
+                'enable-compositor-flatpak':lambda uid:enable(uid,profile_variant='flatpak',desktop_backend='compositor'),
                 'enable-flatpak':lambda uid:enable(uid,profile_variant='flatpak'),
                 'enable-live-flatpak':lambda uid:enable_live(uid,profile_variant='flatpak'),
                 'switch-profile-flatpak':lambda uid:switch_profile(uid,'flatpak'),

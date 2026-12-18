@@ -6,6 +6,17 @@ from monitorize.remote_login.health import inspect_startup,write_health,read_hea
 
 
 class HealthTests(unittest.TestCase):
+    def test_nvenc_no_device_identifies_driver_without_suggesting_rebuild(self):
+        from monitorize.remote_login.health import startup_failure
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / 'desktop-console.log'
+            log.write_text('Error: CUDA_ERROR_NO_DEVICE: no CUDA-capable device is detected\n'
+                           'Fatal: MONITORIZE_STRICT_SELECTION_FAILED: requested encoder [nvenc] is unavailable\n')
+            error = startup_failure(log, 1)
+            self.assertIn('NVIDIA driver reports no available CUDA device', error)
+            self.assertIn('VA-API', error)
+            self.assertNotIn('rebuild', error)
+
     def test_nvenc_exit_explains_source_and_package_repair_without_exposing_log(self):
         from monitorize.remote_login.health import startup_failure
         with tempfile.TemporaryDirectory() as d:

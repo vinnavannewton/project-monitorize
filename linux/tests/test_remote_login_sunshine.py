@@ -48,6 +48,20 @@ class ManagedSunshineTests(unittest.TestCase):
             service._SUNSHINE_ENGINE_OWNERS.clear();service._SUNSHINE_PROCESSES.clear()
 
 class ManualIdentityTests(unittest.TestCase):
+    def test_flatpak_compositor_waits_for_gate_and_uses_managed_pairing(self):
+        status = dict(profile_variant='flatpak', enabled=True, enrollment_enabled=True,
+                      desktop_backend='compositor')
+        gate = 'monitorize.platform.remote_login_identity.compositor_desktop_ready'
+        with patch.object(flatpak_remote_login,'in_flatpak',return_value=True), \
+             patch.object(flatpak_remote_login,'enrollment',return_value=status), \
+             patch(gate,return_value=False) as ready:
+            with self.assertRaisesRegex(RuntimeError,'release the login-screen stream'):
+                service._enrolled_manual_identity(1)
+            ready.return_value = True
+            directory = Path('/var/lib/monitorize/remote-login') / str(os.getuid())
+            self.assertEqual(service._enrolled_manual_identity(1), identity_paths(directory))
+            ready.assert_called_with('flatpak')
+
     def test_flatpak_allows_ordinary_identity_with_disabled_legacy_native_enrollment(self):
         with patch.object(flatpak_remote_login, 'in_flatpak', return_value=True), \
              patch.object(flatpak_remote_login, 'enrollment', return_value={'success': False}), \

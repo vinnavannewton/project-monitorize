@@ -1,6 +1,5 @@
 [Unit]
 Description=Monitorize remote-login ownership supervisor
-Requires=monitorize-vkms-boot-display.service
 After=monitorize-vkms-boot-display.service systemd-logind.service dbus.service
 ConditionPathExists=/etc/monitorize/remote-login.json
 

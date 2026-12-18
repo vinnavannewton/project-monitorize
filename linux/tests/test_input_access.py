@@ -64,6 +64,15 @@ class InputAccessTests(unittest.TestCase):
         with patch.object(access, 'read_acl', return_value=rows):
             self.assertFalse(access.device_group_ready(node, 32001))
 
+    def test_flatpak_named_user_grant_does_not_require_the_group_in_the_sandbox(self):
+        with tempfile.TemporaryFile() as stream:
+            os.fchmod(stream.fileno(), 0o600)
+            self.assertTrue(access.grant_fd(stream.fileno(), 32001, named_uids={32003}))
+            rows = access.read_acl(fd=stream.fileno())
+            self.assertEqual(effective_entries(rows)[(access.USER, 32003)], 6)
+            self.assertEqual(effective_entries(rows)[(access.OTHER, None)], 0)
+            self.assertFalse(access.grant_fd(stream.fileno(), 32001, named_uids={32003}))
+
     def test_root_entry_point_does_not_accept_arbitrary_file_paths(self):
         with patch.object(access.os, 'geteuid', return_value=1000):
             with self.assertRaises(PermissionError):

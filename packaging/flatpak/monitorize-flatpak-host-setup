@@ -216,7 +216,7 @@ def enable_input(username: str, assets_dir: Path) -> tuple[bool, str]:
     acl_rule = (
         "# Apply the dedicated group ACL after final udev owner/mode assignments.\n"
         f'ACTION=="add|change", KERNEL=="uinput", SUBSYSTEM=="misc", '
-        f'RUN+="/usr/bin/python3 -I {installed_input_access}"\n'
+        f'RUN+="/usr/bin/python3 -I {installed_input_access} --flatpak"\n'
     ).encode("utf-8")
     write_root_file(UDEV_UINPUT_RULE_TARGET, uinput_rule, mode=0o644)
     write_root_file(UDEV_ACL_RULE_TARGET, acl_rule, mode=0o644)
@@ -237,7 +237,7 @@ def enable_input(username: str, assets_dir: Path) -> tuple[bool, str]:
 
     access = load_asset_module(assets_dir, "input_access")
     try:
-        access.grant_device_access(user.pw_uid)
+        access.grant_device_access(user.pw_uid, flatpak=True)
     except (OSError, ValueError, RuntimeError) as exc:
         raise RuntimeError(
             "Could not grant dedicated Monitorize input access: "
@@ -507,6 +507,8 @@ def main() -> int:
     parser.add_argument("--kms-bridge", action="store_true", help="Install host monitorize-kms-bridge helper")
     parser.add_argument("--remove-kms-bridge", action="store_true", help="Remove host monitorize-kms-bridge helper")
     parser.add_argument("--recover-networkmanager", action="store_true", help="Start the configured NetworkManager service")
+    parser.add_argument("--install-boot-support", action="store_true",
+                        help="Install bundled login-screen streaming and enable it for the next boot")
     parser.add_argument("--request-id", help="First-run request identity supplied by the desktop")
     args = parser.parse_args()
 
@@ -517,8 +519,8 @@ def main() -> int:
     ):
         parser.error("Invalid setup request identity.")
     setup = args.input or args.firewall or args.kms_bridge
-    if sum((bool(setup), args.remove_kms_bridge, args.recover_networkmanager)) != 1:
-        parser.error("Select setup actions, --remove-kms-bridge, or --recover-networkmanager.")
+    if sum((bool(setup), args.remove_kms_bridge, args.recover_networkmanager, args.install_boot_support)) != 1:
+        parser.error("Select one host setup operation.")
     if os.geteuid() != 0:
         raise RuntimeError("This helper requires root privileges.")
 
@@ -535,6 +537,15 @@ def main() -> int:
         raise RuntimeError("Another system setup is running. Wait for it to finish, then refresh status.")
 
     try:
+        if args.install_boot_support:
+            # Imports from the unpacked bundle must not add files to the
+            # installation stage, which accepts only the packaged assets.
+            sys.dont_write_bytecode = True
+            bootstrap = load_asset_module(assets_dir, "remote-login-bootstrap")
+            result = bootstrap.install(assets_dir, pwd.getpwnam(username).pw_uid,
+                                       configure_input=lambda: enable_input(username, assets_dir))
+            print(json.dumps(result))
+            return 0 if result['success'] else 1
         if args.remove_kms_bridge:
             print(json.dumps(remove_kms_bridge()))
             return 0

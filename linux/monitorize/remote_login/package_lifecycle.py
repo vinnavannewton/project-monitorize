@@ -182,13 +182,21 @@ class InstalledBackend:
         from .settings import read_settings
         from .health import read_health
         settings = read_settings()
+        engine_running = False
         for phase in ('boot', 'desktop'):
             values = self.properties(f'monitorize-remote-login-{phase}@{uid}.service')
             if values.get('ActiveState') in ('inactive', 'failed'):
                 continue
+            engine_running = True
             health = read_health(settings.directory/f'runtime/{phase}-health.json', uid=uid,
                                  pid=int(values.get('MainPID', '0')), boot_id=self.boot_id)
             if health.get('state') not in ('desktop_listening', 'disconnect_grace'):
+                return True
+        if getattr(settings,'desktop_backend','vkms') == 'compositor' and not engine_running:
+            from monitorize.platform.remote_login_identity import acquire_identity_lock, identity_paths
+            try:
+                with acquire_identity_lock(identity_paths(settings.directory),uid=uid):pass
+            except BlockingIOError:
                 return True
         return False
 
@@ -304,6 +312,8 @@ class InstalledBackend:
         # admission gating without re-reserving its live output or disconnecting it.
         if self.active(SUPERVISOR):
             return True
+        if not getattr(settings,'requires_vkms',True):
+            return True
         host, runtime, helper = self.host()
         sessions = runtime.local_sessions()
         live_greeter = any(row.get('seat') == 'seat0' and row.get('class') == 'greeter' for row in sessions)
@@ -330,4 +340,8 @@ class InstalledBackend:
         self.run('daemon-reload')
 
     def start(self):
-        self.run('start', BOOT, SUPERVISOR)
+        from .settings import read_settings
+
+        settings=read_settings()
+        names = (BOOT,SUPERVISOR) if getattr(settings,'requires_vkms',True) else (SUPERVISOR,)
+        self.run('start',*names)
