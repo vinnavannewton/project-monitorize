@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="88" viewBox="0 0 240 88" role="img" aria-label="Flathub — Coming Soon">
+  <defs>
+    <linearGradient id="cardBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#2c313a" />
+      <stop offset="100%" stop-color="#22262d" />
+    </linearGradient>
+    <clipPath id="cardClip">
+      <rect x="1" y="1" width="238" height="86" rx="12" ry="12" />
+    </clipPath>
+  </defs>
+
+  <!-- Dulled-out Flathub card base -->
+  <rect x="1" y="1" width="238" height="86" rx="12" ry="12" fill="url(#cardBg)" stroke="#484f58" stroke-width="1.5" />
+
+  <!-- Grayed-out Flathub logo & text (100% unobstructed in upper area) -->
+  <g opacity="0.5" clip-path="url(#cardClip)">
+    <!-- Flathub 4-shape geometric mark -->
+    <g fill="#d0d7de">
+      <!-- Top-left circle -->
+      <circle cx="48" cy="24" r="6.8" />
+      <!-- Top-right rounded square -->
+      <rect x="59" y="17.2" width="13.6" height="13.6" rx="2.6" ry="2.6" />
+      <!-- Bottom-left triangle -->
+      <polygon points="48,34.8 55.2,47.6 40.8,47.6" />
+      <!-- Bottom-right diamond -->
+      <polygon points="65.8,34.4 73,41.6 65.8,48.8 58.6,41.6" />
+    </g>
+
+    <!-- Badge typography -->
+    <text x="88" y="24" fill="#b1bac4" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="9.5" font-weight="600" letter-spacing="1.6">GET IT ON</text>
+    <text x="86" y="49" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="29" font-weight="700" letter-spacing="-0.4">Flathub</text>
+  </g>
+
+  <!-- Clean full-width "COMING SOON" teaser band along the bottom of the card -->
+  <g clip-path="url(#cardClip)">
+    <rect x="0" y="62" width="240" height="26" fill="#161b22" />
+    <line x1="0" y1="62.5" x2="240" y2="62.5" stroke="#484f58" stroke-width="1" />
+    <text x="120" y="79" text-anchor="middle" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="10.5" font-weight="700" letter-spacing="3.2">COMING SOON</text>
+  </g>
+</svg>
