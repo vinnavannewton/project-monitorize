@@ -8,6 +8,9 @@
     <a href="https://github.com/vinnavannewton/project-monitorize/releases/latest"><img src="https://img.shields.io/github/v/release/vinnavannewton/project-monitorize?sort=date&filter=monitorize-v*&display_name=tag&label=Latest%20release" alt="Latest release" /></a>
     <a href="https://github.com/vinnavannewton/project-monitorize/releases"><img src="https://img.shields.io/github/downloads/vinnavannewton/project-monitorize/total?label=Downloads" alt="Total release asset downloads" /></a>
   </p>
+  <p>
+    <img src="assets/flathub-coming-soon.svg" alt="Flathub — Coming Soon" width="220" />
+  </p>
 </div>
 
 https://github.com/user-attachments/assets/14a21a68-011b-43bf-9f26-fc9ea731d80b
