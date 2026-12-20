@@ -429,7 +429,8 @@ class ClientDisplayLifecycleTest(ClientDisplayRuntimeTest):
         from PyQt6.QtCore import QTimer
         slot = self.runtime.slots[1]
         slot.config.update(de='gnome', virtual_display_creator='native', display_behavior='primary')
-        self.assertTrue(self.runtime._validate_layout(slot.config))
+        with patch.dict(os.environ, {'XDG_SESSION_TYPE': 'wayland'}):
+            self.assertTrue(self.runtime._validate_layout(slot.config))
         slot.owner, slot.request_id = 'alice', 'one'
         slot.requested = (2560, 1440, 60)
         slot.deadline = QTimer()

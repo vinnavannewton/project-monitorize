@@ -5,6 +5,7 @@ from pathlib import Path
 import os
 import shlex
 import shutil
+import sys
 
 from monitorize.platform.utils import LINUX_DIR
 
@@ -48,7 +49,8 @@ def _desktop_quote(value):
 
 
 def _fallback_entry():
-    python = Path(LINUX_DIR) / "venv" / "bin" / "python3"
+    venv_python = Path(LINUX_DIR) / "venv" / "bin" / "python3"
+    python = venv_python if venv_python.exists() else Path(sys.executable)
     return "\n".join((
         "[Desktop Entry]",
         "Type=Application",
