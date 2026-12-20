@@ -581,6 +581,21 @@ def switch_remote_login_profile(*, terminal=False):
         if not Path(get_sunshine_config_path(1)).is_file():
             ensure_sunshine_tray_disabled(1)
         prepare_current_remote_login_profile()
+        if _is_flatpak():
+            from monitorize.platform.flatpak_remote_login import installed_entry_exists
+            present = installed_entry_exists()
+            if present is None:
+                return {'success': False, 'message': 'Could not check the Remote Login host support. Refresh and retry.'}
+            if not present:
+                if terminal:
+                    return {'success': False, 'message': 'Restore bundled Remote Login support from the graphical setup before transferring pairing.'}
+                command, error = flatpak_setup_command(['--restore-boot-support'])
+                if error:
+                    return error
+                restored = run_authorized(command, text=True, capture_output=True, check=False)
+                receipt = parse_system_setup_result(restored.returncode, restored.stdout, restored.stderr)
+                if not receipt.get('success') or receipt.get('action') != 'restore-boot-support':
+                    return {**receipt, 'success': False, 'message': receipt.get('message', 'Host support restoration was not confirmed.')}
         if terminal:
             from monitorize.platform.host_setup import _boot_request
 

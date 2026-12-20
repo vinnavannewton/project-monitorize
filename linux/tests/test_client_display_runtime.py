@@ -4,7 +4,7 @@ import socket
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from types import SimpleNamespace
 
 from PyQt6.QtCore import QCoreApplication
@@ -167,6 +167,28 @@ class ClientDisplayRuntimeTest(unittest.TestCase):
 
 
 class ClientDisplayLifecycleTest(ClientDisplayRuntimeTest):
+    def test_flatpak_hyprland_auto_uses_exact_wlr_target(self):
+        from PyQt6.QtCore import QTimer
+        slot = self.runtime.slots[1]
+        slot.config.update(de='hyprland', capture='auto', virtual_display_creator='native')
+        slot.owner, slot.request_id, slot.requested = 'alice', 'one', (1280, 720, 60)
+        slot.status, slot.deadline = 'preparing', QTimer()
+        with patch('monitorize.desktop.client_display_runtime.os.path.isfile', return_value=True):
+            self.runtime._ready(slot, dict(name='Monitorize-1', width=1280, height=720, fps=60))
+        self.assertEqual(slot.target['capture'], 'wlr')
+        self.assertEqual(slot.target['output_name'], 'Monitorize-1')
+
+    def test_flatpak_hyprland_direct_socket_is_reused_and_closed(self):
+        link = Mock(path='/run/user/1000/app/com.vinnavan.monitorize/test/socket')
+        with patch('monitorize.desktop.client_display_runtime.os.path.isfile', return_value=True), \
+             patch('monitorize.platform.flatpak_wayland.DirectWaylandSocket', return_value=link) as factory:
+            config = dict(de='hyprland', capture='auto', virtual_display_creator='native')
+            self.assertEqual(self.runtime._capture_environment(config, {})['WAYLAND_DISPLAY'], link.path)
+            self.runtime._capture_environment(config, {})
+            factory.assert_called_once()
+            self.runtime.stop()
+            link.close.assert_called_once()
+
     def test_prepare_waits_for_readiness_and_preserves_exact_target(self):
         from monitorize.desktop.client_display_runtime import ClientSlot
         slot = self.runtime.slots[1]

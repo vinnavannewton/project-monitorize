@@ -167,6 +167,16 @@ def build_service(settings,bus):
             if operation=='check':return dict(valid=True)
             # The host transaction owns the identity lock; do not probe it again.
             def check():gate.check(sender,service.boot_generation)
+            if settings.manager == 'greetd.service':
+                if settings.create_login_virtual_display:
+                    raise ValueError('Virtual displays at the greetd login screen are not supported.')
+                if operation == 'idle':
+                    check()
+                    return {}
+                if operation != 'prepare':
+                    raise ValueError('Unknown greetd display operation.')
+                from .hyprland_context import query_primary
+                return query_primary(transport, context, check)
             def virtual():
                 from .wayland_greeter import greeter_compositor,greeter_environment
                 session,environment=greeter_environment(settings,context,helper)

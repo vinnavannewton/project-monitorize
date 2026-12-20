@@ -64,6 +64,16 @@ def host_command():
     return [spawn, '--host', '--directory=/']
 
 
+def installed_entry_exists():
+    """Return whether the host entry exists, or None if it cannot be checked."""
+    try:
+        result = subprocess.run([*host_command(), '/usr/bin/test', '-e', ENTRY],
+                                capture_output=True, timeout=4, check=False)
+        return True if result.returncode == 0 else False if result.returncode == 1 else None
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return None
+
+
 def _invoke(action, *args, payload=None, timeout=15, entry=None):
     try:
         command = host_command()

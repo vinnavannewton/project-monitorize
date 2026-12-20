@@ -123,3 +123,10 @@ class SettingsTests(unittest.TestCase):
         for value in (1,0,'true',None,[],{}):
             self.values['create_login_virtual_display']=value
             with self.subTest(value=value),self.assertRaises(ValueError):self.load()
+
+    def test_greetd_accepts_existing_display_but_rejects_login_virtual(self):
+        self.values.update(manager='greetd.service', create_login_virtual_display=False)
+        self.assertEqual(self.load().manager, 'greetd.service')
+        self.values['create_login_virtual_display'] = True
+        with self.assertRaises(ValueError):
+            self.load()

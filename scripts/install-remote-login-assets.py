@@ -124,6 +124,7 @@ def validate_bundle(stage,*,host_root=Path('/'),compositor_only=False):
                    'usr/lib/monitorize-remote-login/monitorize/remote_login/session_context.py',
                    'usr/lib/monitorize-remote-login/monitorize/remote_login/gdm_context.py',
                    'usr/lib/monitorize-remote-login/monitorize/remote_login/kwin_context.py',
+                   'usr/lib/monitorize-remote-login/monitorize/remote_login/hyprland_context.py',
                    'usr/lib/monitorize-remote-login/monitorize/remote_login/login_primary.py',
                    'usr/lib/monitorize-remote-login/monitorize/remote_login/sddm_x11.py',
                    'usr/share/monitorize/sunshine/assets/web/index.html'}

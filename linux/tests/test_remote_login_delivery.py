@@ -53,7 +53,8 @@ class DeliveryTests(unittest.TestCase):
             try:module.stage(Path(d))
             finally:os.umask(previous)
             root=Path(d)
-            for relative in ('usr/lib/monitorize-remote-login/monitorize/remote_login/kwin_context.py',
+            for relative in ('usr/lib/monitorize-remote-login/monitorize/remote_login/hyprland_context.py',
+                'usr/lib/monitorize-remote-login/monitorize/remote_login/kwin_context.py',
                 'usr/lib/monitorize-remote-login/monitorize/remote_login/gdm_context.py',
                 'usr/lib/monitorize-remote-login/monitorize/remote_login/gdm_probe.py',
                 'usr/lib/monitorize-remote-login/monitorize/remote_login/daemon.py',

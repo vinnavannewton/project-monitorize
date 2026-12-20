@@ -228,7 +228,7 @@ class DisplayController:
         )
         return True, details, message
 
-    def headless_monitors(self):
+    def headless_monitors(self, *, require_readable=False):
         monitors = self._monitor_json()
         if monitors is not None:
             return [
@@ -248,6 +248,8 @@ class DisplayController:
             self._log_hyprctl_failure(
                 self._hyprctl_command("monitors", "all"), exc=exc
             )
+        if require_readable:
+            raise RuntimeError('Hyprland display state could not be read; refusing to create another display.')
         return []
 
     def _hyprland_instances(self):
@@ -350,7 +352,11 @@ class DisplayController:
         output = ("Monitorize-2" if slot == "additional" else "Monitorize-1")
         if slot.startswith("independent-") and slot.removeprefix("independent-").isdigit():
             output = f"Monitorize-{slot}"
-        if output in self.headless_monitors():
+        try:
+            existing = self.headless_monitors(require_readable=True)
+        except RuntimeError as exc:
+            return "", str(exc)
+        if output in existing:
             return "", (
                 f"Hyprland output {output} already exists; remove stagnant "
                 "virtual displays and try again"
@@ -408,7 +414,7 @@ class DisplayController:
             self._remove_hyprland_output(output)
             actual_mode = (
                 f"{actual.get('width')}x{actual.get('height')}"
-                if actual else "not present"
+                if actual else "unavailable (Hyprland display state could not be verified)"
             )
             return "", (
                 f"Hyprland created {output} but expected {width}x{height}@{fps}Hz; "

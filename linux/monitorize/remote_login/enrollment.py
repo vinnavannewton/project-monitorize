@@ -464,7 +464,10 @@ def configure_login_virtual_display(uid, enabled):
     if type(enabled) is not bool:raise ValueError('Login-screen display preference must be a boolean.')
     if enabled:
         from .display_managers import manager_capabilities
-        if manager_capabilities()['display_server'] == 'x11':
+        capability = manager_capabilities()
+        if capability.get('manager') == 'greetd.service':
+            raise ValueError('greetd login streaming requires an existing display.')
+        if capability['display_server'] == 'x11':
             raise ValueError('X11 greeter remote login requires an existing display.')
         if getattr(settings,'desktop_backend','vkms') == 'compositor':
             from monitorize.platform.remote_login_host import host_readiness

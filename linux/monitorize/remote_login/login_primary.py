@@ -62,6 +62,28 @@ def select_kwin_primary(state):
         raise ValueError('The login screen has no unique enabled primary display. Connect a display or enable virtual-display login.') from None
 
 
+def select_hyprland_primary(monitors):
+    """Choose a single active greeter display without guessing a primary."""
+    try:
+        if not isinstance(monitors, list) or len(monitors) > 64:
+            raise ValueError()
+        if any(not isinstance(m, dict) or type(m.get('disabled')) is not bool
+               or type(m.get('width')) is not int or type(m.get('height')) is not int
+               for m in monitors):
+            raise ValueError()
+        active = [m for m in monitors if isinstance(m, dict)
+                  and m.get('disabled') is False
+                  and type(m.get('width')) is int and m['width'] > 0
+                  and type(m.get('height')) is int and m['height'] > 0]
+        if len(active) != 1 or active[0].get('mirrorOf', 'none') not in ('none', '', None):
+            raise ValueError()
+        item = active[0]
+        return validate_target(dict(capture='kms', output_name=item['name'],
+            width=item['width'], height=item['height'], fps=item['refreshRate']))
+    except (KeyError, TypeError, ValueError):
+        raise ValueError('Hyprland login requires exactly one active non-mirrored display.') from None
+
+
 def query(compositor='gnome', *, wake_pid=None, wake_target=None):
     """Demoted child: read display state and optionally wake sleeping GDM."""
     if compositor not in ('gnome','kde'):raise ValueError('Unknown greeter compositor.')

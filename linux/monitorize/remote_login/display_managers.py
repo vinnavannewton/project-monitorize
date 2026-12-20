@@ -9,7 +9,7 @@ SDDM_WAYLAND_PROTOCOL = 1
 SDDM_X11_PROTOCOL = 1
 LIGHTDM_X11_PROTOCOL = 2
 GDM_WAYLAND_PROTOCOL = 1
-MANAGERS=('plasmalogin.service','sddm.service','gdm.service','lightdm.service')
+MANAGERS=('plasmalogin.service','sddm.service','gdm.service','lightdm.service','greetd.service')
 COMPOSITORS={'kwin_wayland':'kde','Hyprland':'hyprland','start-hyprland':'hyprland','weston':'weston'}
 
 
@@ -92,6 +92,13 @@ def manager_capabilities(root=Path('/'), *, owner_uid=0):
     if manager=='gdm.service':
         return dict(result,display_server='runtime-verification-required',compositor='gnome',supported=True,
                     message='GDM adapter is experimental. A verified local Wayland greeter is required; headless bootstrap is not validated.')
+    if manager == 'greetd.service':
+        for executable in ('usr/bin/Hyprland', 'usr/bin/hyprctl'):
+            path = root / executable
+            if not path.is_file() or not os.access(path, os.X_OK):
+                return dict(result, message='greetd login streaming requires Hyprland and hyprctl.')
+        return dict(result, display_server='runtime-verification-required', compositor='hyprland', supported=True,
+                    message='greetd support requires a verified Hyprland Wayland greeter and one existing display.')
     if manager == 'lightdm.service':
         for executable in ('usr/sbin/slick-greeter', 'usr/bin/xrandr'):
             if not (root / executable).is_file() or not os.access(root / executable, os.X_OK):

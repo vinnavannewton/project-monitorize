@@ -232,6 +232,9 @@ modules:
       # Keep one selected Flatpak portal session alive across encoder probes.
       - type: patch
         path: sunshine-flatpak-session-reuse.patch
+      # Bind native input through the host compositor tools when sandboxed.
+      - type: patch
+        path: sunshine-host-input-mapping.patch
       # Match native strict codec negotiation (nvhttp codec mode flags).
       - type: patch
         path: ../../packaging/sunshine-strict-selection.patch

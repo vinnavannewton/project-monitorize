@@ -87,6 +87,7 @@ class ClientDisplayRuntime(QObject):
         self._clean_holders = set()
         self._outcome_buffers = {}
         self.guardian = None
+        self._direct_wayland = None
         self._guardian_retirement_requested = False
         self.error = ''
         self._enrollment_pause = None
@@ -390,6 +391,17 @@ class ClientDisplayRuntime(QObject):
                 environment['CUDA_VISIBLE_DEVICES'] = str(cuda_device)
         return adapter, environment
 
+    def _capture_environment(self, config, environment):
+        """Use the real Hyprland socket for exact Flatpak WLR capture."""
+        if (os.path.isfile('/.flatpak-info') and config.get('de') == 'hyprland'
+                and config.get('virtual_display_creator', 'native') == 'native'
+                and config.get('capture', 'auto') in ('auto', 'wlr')):
+            if self._direct_wayland is None:
+                from monitorize.platform.flatpak_wayland import DirectWaylandSocket
+                self._direct_wayland = DirectWaylandSocket()
+            environment['WAYLAND_DISPLAY'] = str(self._direct_wayland.path)
+        return environment
+
     def _check_capture_setup(self, instance, config):
         from monitorize.desktop.configuration_state import capture_compatibility_error
         error=capture_compatibility_error(config.get('de',''),config.get('display_type','Extend'),
@@ -444,7 +456,8 @@ class ClientDisplayRuntime(QObject):
         config = slot.config
         try:
             adapter, environment = self._gpu(config)
-        except ValueError as exc:
+            environment = self._capture_environment(config, environment)
+        except (ValueError, RuntimeError) as exc:
             slot.error = self.error = str(exc)
             slot.status = 'error'
             return False
@@ -789,6 +802,11 @@ class ClientDisplayRuntime(QObject):
         output = str(event.get('name') or '')
         requested = slot.config.get('capture', 'auto')
         capture = _sunshine_capture_method(slot.config['de'], pipewire_node=event.get('node_id'), vkms=bool(event.get('vkms'))) if requested == 'auto' else requested
+        if (requested == 'auto' and os.path.isfile('/.flatpak-info')
+                and slot.config.get('de') == 'hyprland'
+                and slot.config.get('virtual_display_creator', 'native') == 'native'
+                and not event.get('node_id')):
+            capture = 'wlr'
         # Recheck after display preparation in case the executable was replaced
         # (and lost its file capability) while the listener was waiting.
         if capture == 'kms' and not self._check_capture_setup(slot.instance, {**slot.config, 'capture': capture}):
@@ -841,6 +859,7 @@ class ClientDisplayRuntime(QObject):
                 raise ValueError(self.error)
             config = slot.config
             adapter, environment = self._gpu(config)
+            environment = self._capture_environment(config, environment)
             ok, message = sync_sunshine_stream_config(output, config.get('encoder', 'Auto'),
                 config.get('codec', 'Auto'), config.get('native_pen_touch', True),
                 instance=slot.instance, adapter_name=adapter, capture=capture)
@@ -1156,6 +1175,9 @@ class ClientDisplayRuntime(QObject):
         for peer in list(self._connections):
             peer.abort()
         self._server.close()
+        if self._direct_wayland is not None:
+            self._direct_wayland.close()
+            self._direct_wayland = None
         try:
             Path(self.socket_path).unlink(missing_ok=True)
             Path(self._directory).rmdir()

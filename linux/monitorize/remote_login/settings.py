@@ -94,6 +94,7 @@ def read_settings(path=SETTINGS,*,owner_uid=0,account_lookup=pwd.getpwuid):
         # Missing positive field migrates every legacy enrollment to physical capture.
         virtual=values.get('create_login_virtual_display',False)
         if type(virtual) is not bool:raise ValueError()
+        if values['manager'] == 'greetd.service' and virtual:raise ValueError()
         desktop_backend = values.get('desktop_backend', 'vkms')
         if desktop_backend not in DESKTOP_BACKENDS:
             raise ValueError()

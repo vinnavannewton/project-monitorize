@@ -14,6 +14,7 @@ BUILD_DIR="${ROOT_DIR}/build/flatpak/build-dir"
 REPO_DIR="${ROOT_DIR}/build/flatpak/repo"
 STATE_DIR="${ROOT_DIR}/.flatpak-builder"
 OUTPUT_BUNDLE=""
+BUILD_JOBS="${MONITORIZE_BUILD_JOBS:-4}"
 
 usage() {
     cat <<'EOF'
@@ -30,6 +31,9 @@ Options:
   --repo-dir PATH     Local OSTree repository directory
   --output PATH       Destination .flatpak bundle path
   -h, --help          Show this help message
+
+Environment:
+  MONITORIZE_BUILD_JOBS  Parallel build jobs (default: 4)
 EOF
 }
 
@@ -61,6 +65,11 @@ while (( $# > 0 )); do
         *) echo "error: unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
 done
+
+if [[ ! "$BUILD_JOBS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "error: MONITORIZE_BUILD_JOBS must be a positive integer" >&2
+    exit 2
+fi
 
 for cmd in flatpak flatpak-builder flock python3; do
     if ! command -v "${cmd}" >/dev/null 2>&1; then
@@ -162,13 +171,13 @@ PY
     EFFECTIVE_MANIFEST="${TMP_MANIFEST}"
 fi
 
-echo "==> Building ${APP_ID} ${VERSION} (${ARCH}, cuda=${CUDA_POLICY}, local-sunshine=${LOCAL_SUNSHINE})"
+echo "==> Building ${APP_ID} ${VERSION} (${ARCH}, cuda=${CUDA_POLICY}, local-sunshine=${LOCAL_SUNSHINE}, jobs=${BUILD_JOBS})"
 flatpak-builder \
     --force-clean \
     --default-branch=master \
     --disable-rofiles-fuse \
     --disable-updates \
-    --jobs="${MONITORIZE_BUILD_JOBS:-2}" \
+    --jobs="${BUILD_JOBS}" \
     --state-dir="${STATE_DIR}" \
     --repo="${REPO_DIR}" \
     "${BUILD_DIR}" \

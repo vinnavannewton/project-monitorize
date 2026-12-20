@@ -146,9 +146,11 @@ def status(*, profile_variant='flatpak', source_install=False, requested_desktop
         if not current:
             result.update(available=False, live_available=False, reason='host_incompatible',
                           message='Install the matching monitorize-vkms update for LightDM remote login.')
-    result['existing_login_display_only'] = capability['manager'] in ('sddm.service', 'lightdm.service') and capability.get('display_server') == 'x11'
+    result['existing_login_display_only'] = capability['manager'] == 'greetd.service' or (capability['manager'] in ('sddm.service', 'lightdm.service') and capability.get('display_server') == 'x11')
     manager = enrolled.pop('manager', None)
     result.update(enrolled, flatpak_profile_supported=False)
+    if capability['manager'] == 'greetd.service':
+        result['login_display_policy_available'] = False
     result['requested_desktop_backend'] = desktop_backend
     result['requires_vkms'] = requires_vkms
     if 'reason' in enrolled:

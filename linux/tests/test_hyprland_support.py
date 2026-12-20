@@ -1,5 +1,6 @@
 import json
 import unittest
+import subprocess
 from unittest.mock import Mock, patch
 
 from monitorize.platform.display_controller import DisplayController
@@ -374,6 +375,18 @@ class HyprlandSupportTest(unittest.TestCase):
         self.assertEqual(output, "")
         self.assertIn("launch host hyprctl", error)
         self.assertIn("flatpak-spawn not found", error)
+
+    def test_unreadable_monitor_list_does_not_create_an_output(self):
+        controller = DisplayController("hyprland")
+        controller._verify_hyprland_ipc = Mock(return_value="")
+        controller._monitor_json = Mock(return_value=None)
+        controller._run_hyprctl = Mock(side_effect=subprocess.TimeoutExpired("hyprctl", 5))
+
+        output, error = controller.prepare_hyprland(1280, 720, 60)
+
+        self.assertEqual(output, "")
+        self.assertIn("display state could not be read", error)
+        controller._run_hyprctl.assert_called_once_with("monitors", "all")
 
 
 if __name__ == "__main__":
