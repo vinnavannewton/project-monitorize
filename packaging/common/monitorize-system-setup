@@ -363,7 +363,6 @@ def main():
     parser.add_argument('--unattended-vkms', action='store_true')
     parser.add_argument('--remote-login', choices=('enable','enable-live','enable-flatpak','enable-live-flatpak',
         'enable-compositor','enable-compositor-flatpak',
-        'switch-profile-flatpak','switch-profile-native',
         'disable','recover','recover-disable','remove','fallback','primary-on','primary-off','login-virtual-on','login-virtual-off','timeout'))
     parser.add_argument('--display-idle-timeout', type=int, choices=range(1,601), metavar='SECONDS')
     parser.add_argument('--kms-binary')

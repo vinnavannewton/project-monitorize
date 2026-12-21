@@ -177,38 +177,6 @@ def _prepare_identity(raw, stage):
     return raw
 
 
-def verify_profile_pairing(profile, managed, uid):
-    """Check that selecting a profile will not drop any of its paired clients."""
-    _directory(profile, uid, private=False)
-    config = _read_private(profile / 'sunshine.conf', uid).decode('utf-8')
-    paths = identity_paths(profile, flat=True)
-    default_paths = {
-        'file_state': paths.state,
-        'credentials_file': paths.state,
-        'cert': profile / 'credentials/cacert.pem',
-        'pkey': profile / 'credentials/cakey.pem',
-    }
-    for line in config.splitlines():
-        key, separator, value = line.partition('=')
-        expected = default_paths.get(key.strip())
-        if separator and expected and value.strip() not in (str(expected), str(expected.relative_to(profile))):
-            raise IdentitySetupError('The destination Sunshine profile uses custom identity paths. Restore its standard paths before switching.')
-
-    candidate = _source_files(profile, uid)
-    active = {name: _read_private(managed.directory / name, uid) for name in FILES}
-    incoming = _identity_state(candidate.get(FILES[0], b'{}')).get('root', {})
-    retained = _identity_state(active[FILES[0]]).get('root')
-    if not retained:
-        raise IdentitySetupError('The retained remote-login pairing state is incomplete. Repair the existing enrollment before switching.')
-    types = ('devices', 'named_devices')
-    if any(incoming.get(key) for key in types):
-        if (incoming.get('uniqueid') != retained['uniqueid']
-                or any(candidate.get(name) != active[name] for name in FILES[1:])
-                or any(client not in (retained.get(key) or []) for key in types
-                       for client in (incoming.get(key) or []))):
-            raise IdentitySetupError('The destination Sunshine profile has a different Moonlight pairing identity. It was preserved.')
-
-
 def migrate_identity(source,destination, *, uid):
     """Atomically import a paired identity or create one for a fresh profile."""
     source=Path(source);destination=Path(destination)

@@ -43,7 +43,6 @@ elif sys.argv[1:]==['desktop']:
     from monitorize.remote_login.runner import desktop_main as main
 elif sys.argv[1:] in (['setup-enable'],['setup-enable-live'],['setup-enable-flatpak'],['setup-enable-live-flatpak'],
                      ['setup-enable-compositor'],['setup-enable-compositor-flatpak'],
-                     ['setup-switch-profile-flatpak'],['setup-switch-profile-native'],
                      ['setup-disable'],['setup-recover'],['setup-recover-disable'],['setup-recover-host'],
                      ['setup-restart-host'],['setup-remove'],['setup-fallback'],['setup-primary-on'],
                      ['setup-primary-off'],['setup-login-virtual-on'],['setup-login-virtual-off']):

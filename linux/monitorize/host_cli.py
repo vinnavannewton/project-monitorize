@@ -46,7 +46,7 @@ def _parser():
     _json_option(boot)
     boot.add_argument('action', choices=(
         'status', 'enable', 'enable-next-boot', 'disable', 'start', 'stop',
-        'login-virtual-on', 'login-virtual-off', 'timeout', 'recover', 'recover-disable', 'switch-profile',
+        'login-virtual-on', 'login-virtual-off', 'timeout', 'recover', 'recover-disable',
     ))
     boot.add_argument('--seconds', type=int, help='display idle timeout in seconds')
 

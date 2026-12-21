@@ -25,10 +25,12 @@ def profile_path(home, variant='native'):
     return Path(home) / PROFILE_VARIANTS[variant]
 
 
-def require_profile_owner(settings, uid, variant):
+def require_profile_owner(settings, uid, variant, *, allow_disabled_replace=False):
     if settings.uid != uid:
         raise PermissionError('Remote login is enrolled for another account.')
     if settings.profile_variant != variant:
+        if allow_disabled_replace and not settings.enabled:
+            return
         raise PermissionError(
             f'Remote login is enrolled for the {settings.profile_variant} Monitorize profile. '
             'Use that installation to manage its existing enrollment.'

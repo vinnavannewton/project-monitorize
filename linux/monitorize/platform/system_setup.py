@@ -568,48 +568,6 @@ def _remote_login_conflict(status):
     return None
 
 
-def switch_remote_login_profile(*, terminal=False):
-    """Explicitly claim saved, disabled Remote Login pairing for this build."""
-    status = remote_login_setup_status()
-    if status.get('switch_profile_available') is not True:
-        return {'success': False, 'message': status.get('message', 'Remote Login profile transfer is unavailable.')}
-    variant = 'flatpak' if _is_flatpak() else 'native'
-    action = 'switch-profile-' + variant
-    from monitorize.platform.sunshine_service import ensure_sunshine_tray_disabled, get_sunshine_config_path
-
-    try:
-        if not Path(get_sunshine_config_path(1)).is_file():
-            ensure_sunshine_tray_disabled(1)
-        prepare_current_remote_login_profile()
-        if _is_flatpak():
-            from monitorize.platform.flatpak_remote_login import installed_entry_exists
-            present = installed_entry_exists()
-            if present is None:
-                return {'success': False, 'message': 'Could not check the Remote Login host support. Refresh and retry.'}
-            if not present:
-                if terminal:
-                    return {'success': False, 'message': 'Restore bundled Remote Login support from the graphical setup before transferring pairing.'}
-                command, error = flatpak_setup_command(['--restore-boot-support'])
-                if error:
-                    return error
-                restored = run_authorized(command, text=True, capture_output=True, check=False)
-                receipt = parse_system_setup_result(restored.returncode, restored.stdout, restored.stderr)
-                if not receipt.get('success') or receipt.get('action') != 'restore-boot-support':
-                    return {**receipt, 'success': False, 'message': receipt.get('message', 'Host support restoration was not confirmed.')}
-        if terminal:
-            from monitorize.platform.host_setup import _boot_request
-
-            return _boot_request(action)
-        result = run_authorized(_remote_login_command(action), text=True, capture_output=True, check=False)
-        response = parse_system_setup_result(result.returncode, result.stdout, result.stderr)
-        if response.get('success') and (response.get('action') != action or response.get('profile_variant') != variant):
-            return {'success': False, 'outcome_unknown': True,
-                    'message': 'The administrator helper did not confirm the selected pairing profile. Refresh startup status.'}
-        return response
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-        return {'success': False, 'message': str(error)}
-
-
 def apply_remote_login_setup(enabled):
     status=remote_login_setup_status()
     # Compatibility is an enablement requirement. The installed root disable
@@ -631,6 +589,9 @@ def apply_remote_login_setup(enabled):
         action = 'enable-live-flatpak' if _is_flatpak() else 'enable-live'
     if enabled:
         try:
+            from monitorize.platform.sunshine_service import ensure_sunshine_tray_disabled, get_sunshine_config_path
+            if not Path(get_sunshine_config_path(1)).is_file():
+                ensure_sunshine_tray_disabled(1)
             prepare_current_remote_login_profile()
         except ValueError as error:
             return {'success': False, 'message': str(error)}

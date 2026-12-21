@@ -64,16 +64,6 @@ def host_command():
     return [spawn, '--host', '--directory=/']
 
 
-def installed_entry_exists():
-    """Return whether the host entry exists, or None if it cannot be checked."""
-    try:
-        result = subprocess.run([*host_command(), '/usr/bin/test', '-e', ENTRY],
-                                capture_output=True, timeout=4, check=False)
-        return True if result.returncode == 0 else False if result.returncode == 1 else None
-    except (OSError, RuntimeError, subprocess.SubprocessError):
-        return None
-
-
 def _invoke(action, *args, payload=None, timeout=15, entry=None):
     try:
         command = host_command()
@@ -110,7 +100,9 @@ def setup_status(*, desktop_backend='vkms'):
         status = _invoke('setup-status', timeout=6)
     if desktop_backend == 'compositor' and not status.get('available') and not status.get('enabled'):
         entry = _boot_bundle_entry()
-        if entry and status.get('reason') not in ('enrollment_conflict', 'invalid_enrollment'):
+        active_conflict = (status.get('reason') == 'enrollment_conflict'
+                           and status.get('enrollment_enabled') is not False)
+        if entry and not active_conflict and status.get('reason') != 'invalid_enrollment':
             bundled = _invoke('status', entry=entry, timeout=6)
             if bundled.get('install_bundled'):
                 status = bundled
@@ -123,7 +115,13 @@ def setup_status(*, desktop_backend='vkms'):
                     existing_login_display_only=False, recovery_available=False,
                     maintenance_pending=False, terminal_authorization=False,
                     message=INSTALL_MESSAGE)
-    return {**defaults, **status}
+    result = {**defaults, **status}
+    from monitorize.remote_login.display_managers import _is_omarchy
+    if _is_omarchy(Path('/run/host')):
+        message = 'Start at login screen is unsupported on Omarchy. Use Start after sign-in.'
+        result.update(supported=False, available=False, live_available=False,
+                      message=message, live_message=message)
+    return result
 
 
 def enrollment():

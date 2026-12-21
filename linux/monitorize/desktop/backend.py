@@ -760,12 +760,6 @@ class MonitorizeBackend(QObject):
         save_startup_feedback(result)
         self.remoteLoginSetupFinished.emit(result)
 
-    @pyqtSlot()
-    def switchRemoteLoginProfile(self):
-        result = self._recovery_operations().begin('switch_profile')
-        if not result.get('pending'):
-            self.remoteLoginSetupFinished.emit(result)
-
     @pyqtSlot(str,bool)
     def resolveRecoveryDecision(self,request_id,accepted):
         coordinator=getattr(self,'_live_setup',None)

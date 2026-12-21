@@ -17,7 +17,7 @@ _TERMINAL_ENTRY = Path('/usr/libexec/monitorize/remote-login/entry.py')
 _POLICY = Path('/usr/share/polkit-1/actions/io.github.vinnavannewton.monitorize.system-setup.policy')
 _BOOT_ACTIONS = {
     'enable', 'enable-next-boot', 'disable', 'recover', 'recover-disable',
-    'login-virtual-on', 'login-virtual-off', 'timeout', 'switch-profile',
+    'login-virtual-on', 'login-virtual-off', 'timeout',
 }
 
 
@@ -302,11 +302,9 @@ def apply_boot(action, *, seconds=None):
     elif seconds is not None:
         return _failure('A timeout value is valid only for the boot timeout action.')
     flatpak = system_setup._is_flatpak()
-    status = system_setup.remote_login_setup_status() if flatpak or action == 'switch-profile' else None
+    status = system_setup.remote_login_setup_status() if flatpak else None
     if not (status.get('terminal_authorization') if flatpak else _terminal_protocol()):
         return _failure('Install the Monitorize host helper and Polkit policy with terminal setup support.')
-    if action == 'switch-profile':
-        return system_setup.switch_remote_login_profile(terminal=True)
     if status is None and action not in ('enable', 'enable-next-boot'):
         from monitorize.remote_login.setup_status import enrollment
 

@@ -329,7 +329,7 @@ Item {
                         StartupHelp {
                             objectName: "displayCreatorHelp"
                             hoverOnly: true
-                            helpText: qsTr("Compositor uses KDE, GNOME or Hyprland to create virtual displays after sign-in. With Start at login screen enabled, Remote Login can stream an existing login-screen display before sign-in.\n\nVKMS works with most desktop environments. It requires the separate Monitorize VKMS companion and can create a virtual login-screen display on supported login managers.")
+                            helpText: qsTr("Compositor uses KDE, GNOME or Hyprland to create virtual displays after sign-in. With Start at login screen enabled, Start at boot can stream an existing login-screen display before sign-in.\n\nVKMS works with most desktop environments. It requires the separate Monitorize VKMS companion and can create a virtual login-screen display on supported login managers.")
                         }
                     }
                     Text {

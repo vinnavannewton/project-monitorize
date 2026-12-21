@@ -12,7 +12,7 @@ Item {
     Connections {
         target: backend
         function onRemoteLoginSetupFinished(result) {
-            page.resultMessage = result.message || "Remote-login setup did not complete."
+            page.resultMessage = result.message || "Start at boot setup did not complete."
             consent.checked = false
             page.refresh()
         }
@@ -21,7 +21,7 @@ Item {
         anchors.fill: parent; clip: true; contentWidth: availableWidth
         ColumnLayout {
             width: parent.width; spacing: 16
-            Text { text: "Remote login at boot"; color: theme.textPrimary; font.pixelSize: 28; font.weight: Font.Bold }
+            Text { text: "Start at boot"; color: theme.textPrimary; font.pixelSize: 28; font.weight: Font.Bold }
             SectionCard {
                 title: "SETUP"; symbol: "session"; Layout.fillWidth: true
                 Text {
@@ -39,7 +39,7 @@ Item {
                 Text {
                     text: page.setupStatus.requested_desktop_backend === "compositor"
                           ? "Setup keeps your pairing and takes effect after reboot. After signing in, Monitorize uses your desktop compositor."
-                          : "Setup keeps your pairing and enables remote login now and after future boots. Wi-Fi configuration is a separate step."
+                          : "Setup keeps your pairing and enables start at boot now and after future boots. Wi-Fi configuration is a separate step."
                     color: theme.textSecondary; wrapMode: Text.WordWrap; Layout.fillWidth: true
                 }
                 Text {

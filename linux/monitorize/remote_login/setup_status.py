@@ -66,10 +66,11 @@ def enrollment(*, profile_variant='flatpak'):
     state['desktop_backend'] = getattr(settings, 'desktop_backend', 'vkms')
     state['enrollment_enabled'] = settings.enabled
     if state['profile_variant'] != profile_variant:
-        return {**state, 'reason': 'enrollment_conflict',
-                'switch_profile_available': not settings.enabled,
-                'message': ('Remote Login pairing belongs to another Monitorize installation. '
-                            'Use that installation to manage its startup and pairing.')}
+        if settings.enabled:
+            return {**state, 'reason': 'enrollment_conflict',
+                    'message': ('Remote Login is enabled in another Monitorize installation. '
+                                'Disable it there before enabling it here.')}
+        return state
     if settings.enabled:
         from monitorize.platform.remote_login_identity import desktop_fallback_allowed
 
@@ -96,12 +97,12 @@ def status(*, profile_variant='flatpak', source_install=False, requested_desktop
             'live_message':live['message'],'enabled':False,'create_login_virtual_display':False,'login_display_policy_available':login_display_policy_available(),'display_idle_timeout_seconds':20,'reason':host['reason'],'protocols':host['protocols'],
             'supported':capability['supported'],'manager':capability['manager'],
             'compositor':capability['compositor'],'validated':capability['validated'],
-            'message':capability['message'] if host['available'] else host['message']}
+            'message':capability['message'] if (host['available'] or not capability['supported']) else host['message']}
     if (not requires_vkms and capability['manager']=='sddm.service'
             and capability.get('display_server')=='wayland' and capability['compositor']!='kde'):
         message='Existing-display Remote Login on SDDM requires X11 or KWin.'
         result.update(supported=False,live_available=False,message=message,live_message=message)
-    if host['reason'] in ('missing_assets', 'invalid_assets'):
+    if capability['supported'] and host['reason'] in ('missing_assets', 'invalid_assets'):
         result['message']=host['message'] + '. ' + repair
     if host['available']:
         from monitorize.platform import remote_login_host
@@ -170,8 +171,6 @@ def status(*, profile_variant='flatpak', source_install=False, requested_desktop
             result.update(available=False, reason='service_update_required',
                           message='Install the Monitorize Remote Login host support for Flatpak.')
         result['terminal_authorization'] = terminal_authorization_available()
-    result['switch_profile_available'] = (result.get('switch_profile_available') is True
-                                          and profile_supported)
     if not result['available']:
         result.update(live_available=False,live_message=result['message'])
     from monitorize.platform.remote_login_host import _constant

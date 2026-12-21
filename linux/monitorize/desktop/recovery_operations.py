@@ -3,7 +3,7 @@ import time
 from PyQt6.QtCore import QObject,QTimer,pyqtSignal
 from monitorize.platform.recovery_actions import RecoveryRequest
 
-OPERATIONS=('source_repair','maintenance_resume','host_recovery','vkms_restart','vkms_update','vkms_reinstall','clear_tokens','cleanup_displays','reset_sunshine','reboot','logout','switch_profile')
+OPERATIONS=('source_repair','maintenance_resume','host_recovery','vkms_restart','vkms_update','vkms_reinstall','clear_tokens','cleanup_displays','reset_sunshine','reboot','logout')
 
 
 class RecoveryOperations(QObject):
@@ -32,17 +32,7 @@ class RecoveryOperations(QObject):
         if runtime and runtime.active and not disruptive and operation not in ("logout","reboot"):
             try:self.snapshot=runtime.pause_idle_for_enrollment();self.paused=runtime
             except ValueError:disruptive=True
-        if operation == 'switch_profile':
-            self.waiting = True
-            self.decisionRequested.emit(dict(
-                request_id=self.request.request_id,
-                title='Transfer Remote Login pairing',
-                message=('Transfer the saved Remote Login pairing to this installation. '
-                         'Any current Monitorize session will stop. '
-                         'After transfer, select Start at login screen to enable streaming.'),
-                accept_text='Transfer pairing',
-            ))
-        elif disruptive or operation in ("reboot","logout"):
+        if disruptive or operation in ("reboot","logout"):
             self.waiting=True
             self.decisionRequested.emit(dict(request_id=self.request.request_id,title='Continue recovery',
                 message=('Save your work. This will '+('restart the system' if operation=='reboot' else 'end this login session')+'.' if operation in ('reboot','logout') else 'This will stop the affected Monitorize session before continuing. Pairing is retained.'),
@@ -55,8 +45,13 @@ class RecoveryOperations(QObject):
         self.waiting=False
         if not accepted or self.backend._session_start_generation!=self.request.generation:
             self.complete(dict(success=False,cancelled=True,message='Recovery cancelled. Settings retained.'));return
-        self.backend._stop_owned_session()
-        self.prepare(True)
+        if self.paused is not None:
+            # The idle listener was already paused before confirmation. Stopping
+            # the whole session here clears the pause token we must wait on.
+            self.prepare(False)
+        else:
+            self.backend._stop_owned_session()
+            self.prepare(True)
 
     def prepare(self,stopping):
         self.stopping=stopping;self.generation=self.backend._session_start_generation
@@ -113,10 +108,6 @@ class RecoveryOperations(QObject):
         elif operation=='maintenance_resume':
             from monitorize.platform.system_setup import apply_remote_login_recovery
             action=apply_remote_login_recovery;arguments=(self.request.enabled is False,)
-        elif operation == 'switch_profile':
-            from monitorize.platform.system_setup import switch_remote_login_profile
-            action = switch_remote_login_profile
-            arguments = ()
         else:
             from monitorize.platform.system_setup import recover_vkms_host
             action=recover_vkms_host;arguments=()
@@ -149,10 +140,7 @@ class RecoveryOperations(QObject):
         b._remote_setup_busy=False;b._recovery_stage=''
         if b._closing:return
         result=self.request.result(result)
-        if operation == 'switch_profile':
-            b.remoteLoginSetupChanged.emit()
-            b.remoteLoginSetupFinished.emit(result)
-        elif operation in ('source_repair','maintenance_resume'):
+        if operation in ('source_repair','maintenance_resume'):
             if applied:b._finish_remote_login_setup({**result,'repair':True})
             else:
                 b.remoteLoginSetupChanged.emit();b.remoteLoginSetupFinished.emit({**result,'repair':True})

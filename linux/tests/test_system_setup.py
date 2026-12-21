@@ -16,35 +16,6 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SystemSetupTest(unittest.TestCase):
-    def test_flatpak_transfer_restores_missing_host_before_switch(self):
-        restore = SimpleNamespace(returncode=0, stdout=json.dumps({'success': True, 'action': 'restore-boot-support'}), stderr='')
-        switch = SimpleNamespace(returncode=0, stdout=json.dumps({'success': True, 'action': 'switch-profile-flatpak', 'profile_variant': 'flatpak'}), stderr='')
-        with patch.object(system_setup, 'remote_login_setup_status', return_value={'switch_profile_available': True}), \
-             patch.object(system_setup, '_is_flatpak', return_value=True), \
-             patch.object(system_setup, 'prepare_current_remote_login_profile'), \
-             patch('monitorize.platform.sunshine_service.get_sunshine_config_path', return_value='/missing-config'), \
-             patch('monitorize.platform.sunshine_service.ensure_sunshine_tray_disabled'), \
-             patch('monitorize.platform.flatpak_remote_login.installed_entry_exists', return_value=False), \
-             patch.object(system_setup, 'flatpak_setup_command', return_value=(['restore'], None)), \
-             patch.object(system_setup, '_remote_login_command', return_value=['switch']), \
-             patch.object(system_setup, 'run_authorized', side_effect=[restore, switch]) as authorized:
-            self.assertTrue(system_setup.switch_remote_login_profile()['success'])
-            self.assertEqual([call.args[0] for call in authorized.call_args_list], [['restore'], ['switch']])
-
-    def test_flatpak_transfer_stops_when_restore_fails(self):
-        failure = SimpleNamespace(returncode=1, stdout=json.dumps({'success': False, 'message': 'restore failed'}), stderr='')
-        with patch.object(system_setup, 'remote_login_setup_status', return_value={'switch_profile_available': True}), \
-             patch.object(system_setup, '_is_flatpak', return_value=True), \
-             patch.object(system_setup, 'prepare_current_remote_login_profile'), \
-             patch('monitorize.platform.sunshine_service.get_sunshine_config_path', return_value='/missing-config'), \
-             patch('monitorize.platform.sunshine_service.ensure_sunshine_tray_disabled'), \
-             patch('monitorize.platform.flatpak_remote_login.installed_entry_exists', return_value=False), \
-             patch.object(system_setup, 'flatpak_setup_command', return_value=(['restore'], None)), \
-             patch.object(system_setup, '_remote_login_command') as switch, \
-             patch.object(system_setup, 'run_authorized', return_value=failure):
-            self.assertFalse(system_setup.switch_remote_login_profile()['success'])
-            switch.assert_not_called()
-
     def test_profile_repair_tightens_only_enrollment_inputs(self):
         from monitorize.platform.remote_login_identity import _read_private, source_fingerprint
 

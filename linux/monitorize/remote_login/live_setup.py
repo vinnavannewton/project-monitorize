@@ -220,12 +220,13 @@ class InstalledBackend:
         from .settings import SETTINGS,read_settings
         if SETTINGS.exists():
             settings=read_settings()
-            require_profile_owner(settings, uid, self.profile_variant)
-            if settings.manager!=self.manager['manager']:
-                raise PermissionError('Enrollment account or display manager changed.')
-            if (self.manager.get('display_server') == 'x11'
-                    and getattr(settings, 'create_login_virtual_display', False)):
-                raise ValueError('Turn off Create virtual display at login before enabling X11 greeter remote login.')
+            require_profile_owner(settings, uid, self.profile_variant, allow_disabled_replace=True)
+            if settings.profile_variant == self.profile_variant:
+                if settings.manager!=self.manager['manager']:
+                    raise PermissionError('Enrollment account or display manager changed.')
+                if (self.manager.get('display_server') == 'x11'
+                        and getattr(settings, 'create_login_virtual_display', False)):
+                    raise ValueError('Turn off Create virtual display at login before enabling X11 greeter remote login.')
         root=helper._configfs_root([])
         helper._require_bootstrap(root,[],'mon1')
 

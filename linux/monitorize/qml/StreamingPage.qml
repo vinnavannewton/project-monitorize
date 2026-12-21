@@ -88,7 +88,7 @@ Item {
             spacing: 16
             SectionCard {
                 objectName: "remoteLoginCard"
-                title: "REMOTE LOGIN"; symbol: "session"
+                title: "START AT BOOT"; symbol: "session"
                 visible: !page.displayOnly && backend.remoteLoginEnabled
                 Layout.fillWidth: true
                 Text {

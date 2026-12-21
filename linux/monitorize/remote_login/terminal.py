@@ -13,7 +13,7 @@ import tty
 _ENTRY = '/usr/libexec/monitorize/remote-login/entry.py'
 _PKEXEC = '/usr/bin/pkexec'
 _ACTIONS = frozenset((
-    'enable-flatpak', 'enable-live-flatpak', 'enable-compositor-flatpak', 'switch-profile-flatpak',
+    'enable-flatpak', 'enable-live-flatpak', 'enable-compositor-flatpak',
     'disable', 'login-virtual-on', 'login-virtual-off', 'recover', 'recover-disable',
 ))
 

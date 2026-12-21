@@ -36,7 +36,7 @@ Item {
         if (result.primary_display_setting)
             return "Login-screen display choice saved for the next boot. Desktop streaming is unchanged."
         if (result.activated)
-            return result.pairing_required ? result.message : "Remote login enabled. Available now and after future boots."
+            return result.pairing_required ? result.message : "Start at boot enabled. Available now and after future boots."
         return result.message || "Startup settings saved."
     }
     function refreshStartup() {
@@ -72,7 +72,7 @@ Item {
         }
         function onRemoteLoginSetupFinished(result) {
             if (result.repair) {
-                page.settingsError = result.success ? "" : (result.message || "Remote-login repair failed.")
+                page.settingsError = result.success ? "" : (result.message || "Start at boot repair failed.")
                 page.startupNotice = result.success ? result.message : ""
                 page.refreshStartup()
                 if (result.success && !result.request_completed && page.pendingBootAction >= 0) {
@@ -300,7 +300,7 @@ Item {
                         enabled: !backend.remoteLoginSetupBusy && displayTimeout.value !== page.savedTimeout
                         onClicked: { page.savingTimeout = true; backend.configureDisplayIdleTimeout(displayTimeout.value) }
                     }
-                    StartupHelp { Layout.row: page.compact ? 1 : 0; Layout.column: page.compact ? 2 : 4; helpText: "Remove the virtual display after the last client disconnects. Reconnecting cancels removal.\nApplies to manually started sessions and remote login. Saved changes apply to future disconnects." }
+                    StartupHelp { Layout.row: page.compact ? 1 : 0; Layout.column: page.compact ? 2 : 4; helpText: "Remove the virtual display after the last client disconnects. Reconnecting cancels removal.\nApplies to manually started sessions and start at boot. Saved changes apply to future disconnects." }
                 }
                 SelectableMessage {
                     objectName: "timeoutResultMessage"
@@ -371,15 +371,6 @@ Item {
                     color: theme.textSecondary
                     Layout.fillWidth: true
                 }
-                CustomButton {
-                    objectName: "switchRemoteLoginProfile"
-                    Layout.fillWidth: true
-                    Layout.minimumWidth: 0
-                    text: "Transfer Remote Login pairing"
-                    visible: page.bootStatus.switch_profile_available === true
-                    enabled: !backend.remoteLoginSetupBusy && !backend.sessionBusy
-                    onClicked: backend.switchRemoteLoginProfile()
-                }
                 SelectableMessage {
                     objectName: "remoteLoginRepairExplanation"
                     text: page.bootStatus.repair_message || ""
@@ -391,8 +382,8 @@ Item {
                     objectName: "repairRemoteLoginButton"
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    text: "Repair remote login"
-                    visible: page.bootStatus.repair_kind === "source" && (!page.bootStatus.available || page.bootStatus.repair_needed || page.settingsError.length > 0)
+                    text: "Repair start at boot"
+                    visible: page.bootStatus.supported === true && page.bootStatus.repair_kind === "source" && (!page.bootStatus.available || page.bootStatus.repair_needed || page.settingsError.length > 0)
                     enabled: !backend.remoteLoginSetupBusy && !backend.sessionBusy
                     onClicked: backend.repairRemoteLogin()
                 }
@@ -400,7 +391,7 @@ Item {
                     objectName: "resumeRemoteLoginMaintenance"
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    text: "Resume remote-login recovery"
+                    text: "Resume start at boot recovery"
                     visible: page.bootStatus.maintenance_pending === true && page.bootStatus.recovery_available === true
                     enabled: !backend.remoteLoginSetupBusy && !backend.sessionBusy
                     onClicked: backend.recoverRemoteLogin(page.pendingBootAction === 0)
@@ -409,8 +400,8 @@ Item {
                     objectName: "rerunRemoteLoginSetup"
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
-                    text: "Re-run remote-login setup"
-                    visible: page.bootStatus.repair_kind !== "source"
+                    text: "Re-run start at boot setup"
+                    visible: page.bootStatus.supported === true && page.bootStatus.repair_kind !== "source"
                     enabled: !backend.remoteLoginSetupBusy && !backend.sessionBusy && page.startupMode !== 0
                         && page.bootStatus.available && page.bootStatus.supported && page.bootStatus.live_available === true
                     onClicked: {

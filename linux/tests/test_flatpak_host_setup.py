@@ -1190,13 +1190,13 @@ class KmsBridgeWireProtocolTests(unittest.TestCase):
 
                 def patched_load(adir, name):
                     if name == "remote-login-bootstrap":
-                        def install(adir, uid, *, configure_input=None, restore_only=False):
+                        def install(adir, uid, *, configure_input=None):
                             spec = importlib.util.spec_from_file_location("boot_stage_probe", adir / "boot_stage_probe.py")
                             module = importlib.util.module_from_spec(spec)
                             spec.loader.exec_module(module)
                             self.assertEqual(module.value, 1)
                             self.assertFalse((adir / "__pycache__").exists())
-                            return {"success": True, "action": "restore-boot-support" if restore_only else "install-boot-support"}
+                            return {"success": True, "action": "install-boot-support"}
                         return SimpleNamespace(install=install)
                     loaded = orig_load(adir, name)
                     if name == "input_access":
@@ -1244,9 +1244,6 @@ class KmsBridgeWireProtocolTests(unittest.TestCase):
 
             rc, out = run_helper(["--install-boot-support"])
             self.assertEqual(rc, 0, out)
-            rc, out = run_helper(["--restore-boot-support"])
-            self.assertEqual(rc, 0, out)
-            self.assertEqual(json.loads(out)['action'], 'restore-boot-support')
             req_id = "0123456789abcdef0123456789abcdef"
             rc, out = run_helper(["--input", "--firewall", "--firewall-zone", "FedoraWorkstation", "--kms-bridge", "--request-id", req_id])
             self.assertEqual(rc, 0, out)

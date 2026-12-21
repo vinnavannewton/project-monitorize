@@ -26,6 +26,23 @@ class Backend(QObject):
 
 
 class RecoveryOperationsTests(unittest.TestCase):
+    def test_confirmation_keeps_idle_pause_token_when_already_paused(self):
+        b = Backend()
+        runtime = Mock(active=True)
+        snapshot = {'configs': {1: {}}}
+        runtime.enrollment_pause_complete.return_value = True
+        b._stop_owned_session = Mock()
+        coordinator = RecoveryOperations(b)
+        b.streaming.streaming = True
+        request = coordinator.begin('host_recovery')
+        coordinator.paused = runtime
+        coordinator.snapshot = snapshot
+        coordinator.resolve(request['request_id'], True)
+        b._stop_owned_session.assert_not_called()
+        coordinator.advance()
+        runtime.enrollment_pause_complete.assert_called_with(snapshot)
+        self.assertTrue(coordinator.inflight)
+
     def test_active_session_requires_matching_choice_and_verified_stop(self):
         b=Backend();b.streaming.streaming=True;c=RecoveryOperations(b);events=[]
         c.decisionRequested.connect(events.append);result=c.begin('host_recovery')

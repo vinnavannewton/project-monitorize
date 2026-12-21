@@ -233,7 +233,7 @@ with tempfile.TemporaryDirectory() as d:
             # Live enrollment must never inherit a generic reboot hint.
             backend.remoteLoginSetupFinished.emit({'success':True,'activated':True,'reboot_required':True,'message':'Old generic reboot hint'})
             settle()
-            assert prop('startupNotice') == 'Remote login enabled. Available now and after future boots.'
+            assert prop('startupNotice') == 'Start at boot enabled. Available now and after future boots.'
             pairing_notice = 'Start at boot is enabled. Pair Moonlight from your desktop to connect at the sign-in screen.'
             backend.remoteLoginSetupFinished.emit({'success':True,'activated':True,'pairing_required':True,'message':pairing_notice})
             settle()

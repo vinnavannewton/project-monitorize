@@ -4,9 +4,6 @@ from monitorize.platform.recovery_actions import RecoveryRequest
 
 
 class RecoveryRequestTests(unittest.TestCase):
-    def test_switch_profile_is_a_supported_recovery_operation(self):
-        self.assertEqual(RecoveryRequest('switch_profile', 1).operation, 'switch_profile')
-
     def test_disable_is_immutable_and_preserved_in_results(self):
         request=RecoveryRequest('boot_startup',1,False)
         with self.assertRaises(FrozenInstanceError):request.enabled=True

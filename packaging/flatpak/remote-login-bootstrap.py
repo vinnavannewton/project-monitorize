@@ -106,7 +106,7 @@ def unpack(assets, directory, expected):
                 target.chmod(0o644)
 
 
-def install(assets, uid, *, configure_input=None, restore_only=False):
+def install(assets, uid, *, configure_input=None):
     """Install and enroll under the existing system setup lock."""
     if os.geteuid() != 0 or type(uid) is not int or uid <= 0:
         raise PermissionError('Authorize bundled Remote Login installation through Monitorize.')
@@ -127,17 +127,15 @@ def install(assets, uid, *, configure_input=None, restore_only=False):
         from monitorize.remote_login.capability import ENGINE, engine_launch_error
 
         manager = capability()
-        if not restore_only and not manager['supported']:
+        if not manager['supported']:
             raise RuntimeError(manager['message'])
         with setup_lock():
             if SETUP.exists():
                 enrolled = read_settings()
-                allowed_variant = 'native' if restore_only else 'flatpak'
-                if (enrolled.uid != uid or enrolled.profile_variant != allowed_variant or enrolled.enabled
-                        or enrolled.create_login_virtual_display):
-                    raise PermissionError('Existing Remote Login enrollment must be disabled and owned by this Flatpak account.')
-            elif restore_only:
-                raise PermissionError('A disabled native Remote Login enrollment is required.')
+                if enrolled.uid != uid or enrolled.enabled:
+                    raise PermissionError('Existing Remote Login enrollment must be disabled and owned by this account.')
+                if enrolled.profile_variant == 'flatpak' and enrolled.create_login_virtual_display:
+                    raise PermissionError('Turn off Create virtual display at login before using bundled compositor Remote Login.')
             if ENTRY.exists() and not RECEIPT.is_file():
                 raise RuntimeError('Update existing Remote Login files through their original installer.')
             _no_engines()
@@ -151,9 +149,6 @@ def install(assets, uid, *, configure_input=None, restore_only=False):
                 error = engine_launch_error(ENGINE)
                 if error:
                     raise RuntimeError(error)
-                if restore_only:
-                    return dict(success=True, configured=False, action='restore-boot-support',
-                                message='Host support restored. Transfer the pairing to this installation next.')
                 try:
                     _groups()
                 except RuntimeError:

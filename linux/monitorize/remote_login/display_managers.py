@@ -75,6 +75,29 @@ def _legacy_sddm_selected(root, owner_uid):
         return False
 
 
+def _is_omarchy(root):
+    """Detect Omarchy (mandatory LUKS + auto-login) without executing anything."""
+    for marker in ('usr/share/omarchy', 'etc/omarchy-release', 'usr/bin/omarchy-toggle-idle'):
+        if (root / marker).exists():
+            return True
+    for relative in ('etc/os-release', 'usr/lib/os-release'):
+        path = root / relative
+        try:
+            data = path.read_bytes()[:8192].decode('utf-8', errors='ignore')
+        except OSError:
+            continue
+        for line in data.splitlines():
+            key, sep, value = line.partition('=')
+            if not sep:
+                continue
+            cleaned = value.strip().strip('"').strip("'").lower()
+            if key.strip() == 'ID' and cleaned == 'omarchy':
+                return True
+            if key.strip() in ('NAME', 'PRETTY_NAME') and 'omarchy' in cleaned:
+                return True
+    return False
+
+
 def manager_capabilities(root=Path('/'), *, owner_uid=0):
     root=Path(root)
     try:unit=(root/'etc/systemd/system/display-manager.service').resolve().name
@@ -86,6 +109,9 @@ def manager_capabilities(root=Path('/'), *, owner_uid=0):
         manager = 'sddm.service'
     result=dict(manager=manager,service_unit=unit,display_server='',compositor='',supported=False,validated=False,
                 message='This display manager has no remote-login adapter.')
+    if _is_omarchy(root):
+        return dict(result, supported=False,
+                    message='Start at login screen is unsupported on Omarchy. Use Start after sign-in.')
     if manager=='plasmalogin.service':
         return dict(result,display_server='wayland',compositor='kde',supported=True,
                     message='Plasma Login Manager adapter; live validation is host-specific.')

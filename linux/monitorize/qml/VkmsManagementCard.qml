@@ -13,7 +13,7 @@ SectionCard {
     VkmsInstallNotice {
         Layout.fillWidth: true
         visible: card.status.installed === false && !card.status.checking
-        description: "Required for remote login and creating virtual displays on Niri and Cinnamon (X11)."
+        description: "Required for start at boot virtual displays and creating virtual displays on Niri and Cinnamon (X11)."
         onInstallRequested: backend.openMonitorizeVkmsInstallPage()
     }
     ColumnLayout {

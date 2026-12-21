@@ -99,6 +99,19 @@ class ManagerTests(unittest.TestCase):
         self.assertFalse(capability['validated'])
         self.assertEqual(capability['display_server'], 'x11')
 
+    def test_omarchy_marks_login_screen_startup_unsupported(self):
+        alias = self.root / 'etc/systemd/system/display-manager.service'
+        alias.unlink()
+        alias.symlink_to('/usr/lib/systemd/system/greetd.service')
+        for executable in ('usr/bin/Hyprland', 'usr/bin/hyprctl'):
+            self.write(executable, '')
+            (self.root / executable).chmod(0o755)
+        self.assertTrue(self.capabilities()['supported'])
+        self.write('etc/os-release', 'NAME="Omarchy"\nID=omarchy\n')
+        capability = self.capabilities()
+        self.assertFalse(capability['supported'])
+        self.assertIn('unsupported on Omarchy', capability['message'])
+
 
 class X11OutputTests(unittest.TestCase):
     def test_lightdm_checks_greeter_scope_and_xorg_service(self):

@@ -39,13 +39,11 @@ settings. Use a native Monitorize Sunshine build for the target Linux
 distribution. Package-managed host files must be updated through their
 package manager.
 
-Only one Monitorize installation can own the host enrollment at a time. To
-transfer it, disable Remote Login from the current installation, stop both
-streaming engines, and select **Transfer Remote Login pairing** in the other
-installation's Startup settings. The Flatpak CLI equivalent is
-`flatpak run com.vinnavan.monitorize boot switch-profile`. Host setup retains
-the managed pairing identity and refuses a transfer if the destination has
-conflicting pairing data.
+Only one Monitorize installation can own an active host enrollment at a time.
+To switch installations, disable Remote Login from the current installation
+first, then enable **Start at login screen** in the new installation. Enabling
+replaces the disabled previous enrollment with the new installation's profile;
+pair Moonlight again if needed.
 
 If service assets are missing or incompatible, Settings offers graphical repair:
 

@@ -157,6 +157,21 @@ def restore_linger(uid,*,commands):
     files.write(record,json.dumps(dict(uid=uid,changed=False,active=False)),0o600)
 
 
+def _clear_replaced_identity(directory, uid, *, files):
+    """Remove a disabled enrollment's retained identity before provisioning a new profile."""
+    import shutil
+
+    receipt = files._path('etc/monitorize/remote-login-pending.json')
+    if directory.exists():
+        paths = identity_paths(directory)
+        with acquire_identity_lock(paths, uid=uid):
+            shutil.rmtree(directory)
+    try:
+        receipt.unlink()
+    except FileNotFoundError:
+        pass
+
+
 def enable(uid, *, files=None, commands=None, profile_variant='native', desktop_backend='vkms'):
     if type(uid) is not int or uid<=0:raise RuntimeError('Select a non-root account.')
     from .settings import DESKTOP_BACKENDS, profile_path, require_profile_owner
@@ -164,17 +179,20 @@ def enable(uid, *, files=None, commands=None, profile_variant='native', desktop_
     account=pwd.getpwuid(uid)
     profile=profile_path(account.pw_dir, profile_variant)
     existing=read_settings() if SETTINGS.exists() else None
+    replacing=False
     if existing is not None:
-        require_profile_owner(existing, uid, profile_variant)
-        if existing.enabled and getattr(existing,'desktop_backend','vkms') != desktop_backend:
+        require_profile_owner(existing, uid, profile_variant, allow_disabled_replace=True)
+        replacing = existing.profile_variant != profile_variant
+        if not replacing and existing.enabled and getattr(existing,'desktop_backend','vkms') != desktop_backend:
             raise ValueError('Disable Start at boot before switching its desktop display creator.')
     from monitorize.platform.remote_login_host import host_readiness
-    requires_vkms=desktop_backend=='vkms' or getattr(existing,'create_login_virtual_display',False)
+    existing_virtual = False if replacing else getattr(existing,'create_login_virtual_display',False)
+    requires_vkms=desktop_backend=='vkms' or existing_virtual
     host=host_readiness() if requires_vkms else host_readiness(requires_vkms=False)
     if not host['available']:raise RuntimeError(host['message'])
     from .display_managers import require_manager
     manager=require_manager()
-    if (desktop_backend=='compositor' and not getattr(existing,'create_login_virtual_display',False)
+    if (desktop_backend=='compositor' and not existing_virtual
             and manager['manager']=='sddm.service' and manager.get('display_server')=='wayland'
             and manager.get('compositor')!='kde'):
         raise ValueError('Existing-display Remote Login on SDDM requires X11 or KWin.')
@@ -203,15 +221,16 @@ def enable(uid, *, files=None, commands=None, profile_variant='native', desktop_
     for line in config.splitlines():
         if '=' in line and not line.lstrip().startswith('#'):
             key,value=line.split('=',1);source[key.strip()]=value.strip()
-    if (manager.get('display_server') == 'x11'
-            and getattr(existing, 'create_login_virtual_display', False)):
+    if manager.get('display_server') == 'x11' and existing_virtual:
         raise ValueError('Turn off Create virtual display at login before enabling X11 greeter remote login.')
     # Root-owned parents only. The selected account owns private identity/runtime.
     files=files or RootFiles()
     parent=Path('/var/lib/monitorize/remote-login')
     files._parents(parent/str(uid))
     directory=parent/str(uid)
-    if existing is None:
+    if replacing:
+        _clear_replaced_identity(directory, uid, files=RootFiles())
+    if existing is None or replacing:
         provision_identity(profile,directory,uid,files=RootFiles())
     with acquire_identity_lock(identity_paths(directory),uid=uid):
         paths=identity_paths(directory)
@@ -227,7 +246,7 @@ def enable(uid, *, files=None, commands=None, profile_variant='native', desktop_
     values=dict(schema_version=1,enabled=True,uid=uid,gid=account.pw_gid,username=account.pw_name,
                 home=account.pw_dir,profile=str(profile),profile_variant=profile_variant,
                 manager=manager['manager'],encoder='software',adapter='',desktop_backend=desktop_backend)
-    if existing is not None:values.update(encoder=existing.encoder,adapter=existing.adapter,
+    if existing is not None and not replacing:values.update(encoder=existing.encoder,adapter=existing.adapter,
         create_login_virtual_display=getattr(existing,'create_login_virtual_display',False),
         display_idle_timeout_seconds=getattr(existing,'display_idle_timeout_seconds',20))
     caps=commands.run(['/usr/sbin/getcap','--',str(ENGINE)])
@@ -282,47 +301,6 @@ def disable(uid):
                      else 'Boot startup could not be fully disabled: ')+str(error))
     return dict(success=True,configured=False,reboot_required=False,
         message='Boot startup disabled. Normal streaming is available now. Pairing and Wi-Fi settings are retained.')
-
-
-def switch_profile(uid, variant, *, files=None, backend=None):
-    """Retarget disabled enrollment while preserving its single shared identity."""
-    from .live_setup import SetupReceipt
-    from .package_lifecycle import InstalledBackend, PackageLifecycle, unit_names
-    from .settings import profile_path
-    from monitorize.platform.remote_login_identity import verify_profile_pairing
-
-    settings=read_settings()
-    if settings.uid != uid:
-        raise PermissionError('Only the enrolled account can switch Remote Login profiles.')
-    if settings.enabled:
-        raise RuntimeError('Disable Remote Login and complete its cleanup before switching profiles.')
-    profile=profile_path(settings.home, variant)
-    files=files or RootFiles()
-    backend=backend or InstalledBackend()
-    receipt=SetupReceipt(uid,root=files.base,owner_uid=files.owner_uid).load()
-    lifecycle=PackageLifecycle(backend,root=files.base,owner_uid=files.owner_uid)
-    if lifecycle.load() is not None or (receipt and receipt['stage'] not in ('rolled_back','complete')):
-        raise RuntimeError('Complete the pending Remote Login recovery before switching profiles.')
-    _, protected=backend.state()
-    if protected:
-        raise RuntimeError('Release the existing Remote Login display reservation before switching profiles.')
-    backend.require_stopped(unit_names(uid))
-    managed=identity_paths(settings.directory)
-    with acquire_identity_lock(managed,uid=uid):
-        _no_engines()
-        verify_profile_pairing(profile,managed,uid)
-        relative=str(SETTINGS).lstrip('/')
-        previous=files._read(files._path(relative))
-        if previous is None:
-            raise RuntimeError('The Remote Login enrollment disappeared. Refresh before retrying.')
-        values=json.loads(previous[0])
-        if (values.get('uid') != uid or values.get('enabled') is not False
-                or values.get('profile_variant', 'native') != settings.profile_variant):
-            raise PermissionError('Remote Login ownership changed. Refresh before retrying.')
-        values.update(profile=str(profile),profile_variant=variant)
-        files.write(relative,json.dumps(values),previous[1])
-    return dict(success=True,configured=False,reboot_required=False,profile_variant=variant,
-                message='Remote Login is associated with this Monitorize profile. Existing pairing is retained.')
 
 
 def recover_maintenance(uid):
@@ -538,8 +516,6 @@ def main(action, seconds=None):
                 'enable-compositor-flatpak':lambda uid:enable(uid,profile_variant='flatpak',desktop_backend='compositor'),
                 'enable-flatpak':lambda uid:enable(uid,profile_variant='flatpak'),
                 'enable-live-flatpak':lambda uid:enable_live(uid,profile_variant='flatpak'),
-                'switch-profile-flatpak':lambda uid:switch_profile(uid,'flatpak'),
-                'switch-profile-native':lambda uid:switch_profile(uid,'native'),
                 'disable':disable,'recover':recover_maintenance,'recover-host':recover_host,'restart-host':lambda uid:recover_host(uid,restart_only=True),'recover-disable':disable,'remove':remove_reserved,'fallback':desktop_fallback,
                 'login-virtual-on':lambda uid:configure_login_virtual_display(uid,True),
                 'login-virtual-off':lambda uid:configure_login_virtual_display(uid,False),
