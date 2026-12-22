@@ -141,12 +141,13 @@ class LoginCaptureProbeTest(unittest.TestCase):
         import ctypes
         import zlib
         root=Path(__file__).resolve().parents[2]
-        apps=json.loads((root/'scripts/remote-login-probe/capture-apps.json').read_text())
-        self.assertEqual(apps['env'],{})  # Sunshine requires this node even empty.
-        desktop=next(a for a in apps['apps'] if a['name']=='Desktop')
-        self.assertEqual(desktop['image-path'],'desktop.png')
-        for app in apps['apps']:
-            self.assertLessEqual(set(app),{'name','image-path'})
+        for rel_path in ('packaging/remote-login/apps.json', 'scripts/remote-login-probe/capture-apps.json'):
+            apps=json.loads((root/rel_path).read_text())
+            self.assertEqual(apps['env'],{})  # Sunshine requires this node even empty.
+            self.assertEqual([a['name'] for a in apps['apps']], ['Desktop'])
+            desktop=apps['apps'][0]
+            self.assertEqual(desktop['image-path'],'desktop.png')
+            self.assertLessEqual(set(desktop),{'name','image-path'})
         image=root/'external/sunshine/build/assets/desktop.png'
         if image.is_file():
             app_id=abs(ctypes.c_int32(zlib.crc32(('Desktop'+hashlib.sha256(image.read_bytes()).hexdigest()).encode())).value)
