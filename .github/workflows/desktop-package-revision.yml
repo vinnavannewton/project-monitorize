@@ -62,7 +62,7 @@ jobs:
             fi
             target="${BASH_REMATCH[1]}"
             expected_version="${BASH_REMATCH[2]}"
-            expected_revision="${BASH_REMATCH[6]}"
+            expected_revision="${BASH_REMATCH[7]}"
             should_publish="true"
             git fetch --no-tags origin main:refs/remotes/origin/main
             tag_commit="$(git rev-list -n 1 "${GITHUB_REF_NAME}")"

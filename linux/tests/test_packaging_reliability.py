@@ -177,6 +177,24 @@ class IndependentPackageRevisionsTest(unittest.TestCase):
             ).strip()
             self.assertEqual(rev_name, "monitorize-0.42-2-archlinux-x86_64.pkg.tar.zst")
 
+    def test_revision_workflow_tag_regex_parses_minor_and_patch_versions(self) -> None:
+        workflow = (ROOT / ".github/workflows/desktop-package-revision.yml").read_text()
+        self.assertIn('expected_revision="${BASH_REMATCH[7]}"', workflow)
+        for tag, exp_target, exp_ver, exp_rev in (
+            ("monitorize-pkg-arch-v0.42-r2", "arch", "0.42", "2"),
+            ("monitorize-pkg-ubuntu-24.04-v0.42.1-r3", "ubuntu-24.04", "0.42.1", "3"),
+        ):
+            out = subprocess.check_output(
+                [
+                    "bash", "-c",
+                    '[[ "$1" =~ ^monitorize-pkg-([a-z0-9.-]+)-v((0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*))?)-r([1-9][0-9]*)$ ]] '
+                    '&& printf "%s %s %s" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[7]}"',
+                    "test", tag,
+                ],
+                text=True,
+            )
+            self.assertEqual(out, f"{exp_target} {exp_ver} {exp_rev}")
+
 
 class CompatReportingAndObsValidationTest(unittest.TestCase):
     def test_report_compat_issues_distinguishes_dependency_vs_infra_failures(self) -> None:

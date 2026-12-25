@@ -3,10 +3,10 @@
   "description": "Automated dependency management for Monitorize (modeled on LizardByte/Sunshine).",
   "extends": [
     "config:recommended",
-    ":semanticCommitsDisabled",
-    ":prHourlyLimit2",
-    ":prConcurrentLimit5"
+    ":semanticCommitsDisabled"
   ],
+  "prHourlyLimit": 2,
+  "prConcurrentLimit": 5,
   "timezone": "UTC",
   "schedule": [
     "before 06:00 on Monday"
