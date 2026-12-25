@@ -221,4 +221,4 @@ jobs:
                   f"Refusing to overwrite existing release asset {target_asset} on {os.environ['RELEASE_TAG']}."
               )
           PYTHON
-          gh release upload "${RELEASE_TAG}" "revision-assets/${ASSET_NAME}" "revision-assets/${ASSET_NAME}.sha256"
+          gh release upload "${RELEASE_TAG}" "revision-assets/${ASSET_NAME}"
