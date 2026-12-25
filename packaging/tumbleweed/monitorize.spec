@@ -133,6 +133,8 @@ tar -xzf %{SOURCE1} -C .ffmpeg-prepared --strip-components=1 --no-same-owner
 tar -xJf %{SOURCE5} -C .boost-prepared --strip-components=1 --no-same-owner
 test -f .ffmpeg-prepared/lib/libavcodec.a
 test -f .boost-prepared/CMakeLists.txt
+# Work around Boost 1.92.0 + CMake >= 4.5 strict source_group(TREE) prefix check.
+python3 -c "import re; from pathlib import Path; p = Path('.boost-prepared/libs/locale/CMakeLists.txt'); p.is_file() and p.write_text(re.sub(r'source_group\s*\([^)]*\)', '', p.read_text(), flags=re.DOTALL))"
 
 %build
 %if %{with cuda}
@@ -196,6 +198,7 @@ cmake -B sunshine-build -S external/sunshine \
     -DBOOST_USE_STATIC=ON \
     -DBUILD_SHARED_LIBS=OFF \
     $cuda_args \
+    -DCPM_Boost_SOURCE="$PWD/.boost-prepared" \
     -DFETCHCONTENT_SOURCE_DIR_BOOST="$PWD/.boost-prepared" \
     -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
     -DFFMPEG_PREPARED_BINARIES="$PWD/.ffmpeg-prepared" \
