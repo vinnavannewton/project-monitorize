@@ -52,7 +52,7 @@ prepare() {
         -C .boost-prepared --strip-components=1 --no-same-owner
     test -f .ffmpeg-prepared/lib/libavcodec.a
     test -f .boost-prepared/CMakeLists.txt
-    python packaging/common/patch-boost-cmake.py .boost-prepared
+    python packaging/common/patch-boost-cmake.py .boost-prepared external/sunshine
 
 }
 
@@ -95,7 +95,6 @@ build() {
         -DBOOST_USE_STATIC=ON -DBUILD_SHARED_LIBS=OFF \
         -DCUDA_FAIL_ON_MISSING="${cuda_required}" \
         "${cuda_args[@]}" \
-        -DCPM_Boost_SOURCE="${PWD}/.boost-prepared" \
         -DFETCHCONTENT_SOURCE_DIR_BOOST="${PWD}/.boost-prepared" \
         -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
         -DFFMPEG_PREPARED_BINARIES="${PWD}/.ffmpeg-prepared" \

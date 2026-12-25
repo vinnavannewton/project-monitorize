@@ -48,7 +48,6 @@ override_dh_auto_build:
 		-DBOOST_USE_STATIC=ON \
 		-DBUILD_SHARED_LIBS=OFF \
 		$(CUDA_CMAKE_ARGS) \
-		-DCPM_Boost_SOURCE="$$PWD/.boost-prepared" \
 		-DFETCHCONTENT_SOURCE_DIR_BOOST="$$PWD/.boost-prepared" \
 		-DFETCHCONTENT_FULLY_DISCONNECTED=ON \
 		-DFFMPEG_PREPARED_BINARIES="$$PWD/.ffmpeg-prepared" \

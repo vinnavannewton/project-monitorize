@@ -133,7 +133,7 @@ tar -xzf %{SOURCE1} -C .ffmpeg-prepared --strip-components=1 --no-same-owner
 tar -xJf %{SOURCE5} -C .boost-prepared --strip-components=1 --no-same-owner
 test -f .ffmpeg-prepared/lib/libavcodec.a
 test -f .boost-prepared/CMakeLists.txt
-python3 packaging/common/patch-boost-cmake.py .boost-prepared
+python3 packaging/common/patch-boost-cmake.py .boost-prepared external/sunshine
 
 %build
 %if %{with cuda}
@@ -197,7 +197,6 @@ cmake -B sunshine-build -S external/sunshine \
     -DBOOST_USE_STATIC=ON \
     -DBUILD_SHARED_LIBS=OFF \
     $cuda_args \
-    -DCPM_Boost_SOURCE="$PWD/.boost-prepared" \
     -DFETCHCONTENT_SOURCE_DIR_BOOST="$PWD/.boost-prepared" \
     -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
     -DFFMPEG_PREPARED_BINARIES="$PWD/.ffmpeg-prepared" \
