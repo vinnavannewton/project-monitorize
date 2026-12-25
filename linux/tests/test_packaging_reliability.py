@@ -152,6 +152,9 @@ class IndependentPackageRevisionsTest(unittest.TestCase):
 
             before_fedora = (root / "packaging/rpm/monitorize.spec").read_text()
             before_pyproject = (root / "pyproject.toml").read_text()
+            before_revs = json.loads((root / "packaging/revisions.json").read_text())
+            before_arch_rev = int(before_revs["targets"]["arch"]["revision"])
+            before_fedora_rev = int(before_revs["targets"]["fedora-45"]["revision"])
 
             proc = subprocess.run(
                 [sys.executable, str(ROOT / "scripts/bump-revision.py"), "arch",
@@ -159,13 +162,13 @@ class IndependentPackageRevisionsTest(unittest.TestCase):
                 text=True, capture_output=True, check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertIn("pkgrel=2", (root / "packaging/arch/PKGBUILD").read_text())
+            self.assertIn(f"pkgrel={before_arch_rev + 1}", (root / "packaging/arch/PKGBUILD").read_text())
             self.assertEqual((root / "packaging/rpm/monitorize.spec").read_text(), before_fedora)
             self.assertEqual((root / "pyproject.toml").read_text(), before_pyproject)
 
             revs = json.loads((root / "packaging/revisions.json").read_text())
-            self.assertEqual(revs["targets"]["arch"]["revision"], 2)
-            self.assertEqual(revs["targets"]["fedora-45"]["revision"], 1)
+            self.assertEqual(revs["targets"]["arch"]["revision"], before_arch_rev + 1)
+            self.assertEqual(revs["targets"]["fedora-45"]["revision"], before_fedora_rev)
 
             # Revisioned asset name does not collide with initial release name
             rev_name = subprocess.check_output(
