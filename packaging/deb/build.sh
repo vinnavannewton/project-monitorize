@@ -234,7 +234,7 @@ podman run "${run_options[@]}" \
         boost_archive="$(cache_source "https://github.com/boostorg/boost/releases/download/boost-${BOOST_VERSION}/boost-${BOOST_VERSION}-cmake.tar.xz" "${BOOST_SHA256}")"
         mkdir .boost-prepared
         tar -xJf "${boost_archive}" -C .boost-prepared --strip-components=1 --no-same-owner
-        python3 -c "import re; from pathlib import Path; p = Path('.boost-prepared/libs/locale/CMakeLists.txt'); p.is_file() and p.write_text(re.sub(r'source_group\s*\([^)]*\)', '', p.read_text(), flags=re.DOTALL))"
+        python3 packaging/common/patch-boost-cmake.py .boost-prepared
 
         if [[ "${USE_PINNED_NODE}" == 1 ]]; then
             node_archive="$(cache_source "https://nodejs.org/download/release/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" "${NODE_SHA256}")"

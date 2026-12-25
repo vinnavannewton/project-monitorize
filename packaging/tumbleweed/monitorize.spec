@@ -133,8 +133,7 @@ tar -xzf %{SOURCE1} -C .ffmpeg-prepared --strip-components=1 --no-same-owner
 tar -xJf %{SOURCE5} -C .boost-prepared --strip-components=1 --no-same-owner
 test -f .ffmpeg-prepared/lib/libavcodec.a
 test -f .boost-prepared/CMakeLists.txt
-# Work around Boost 1.92.0 + CMake >= 4.5 strict source_group(TREE) prefix check.
-python3 -c "import re; from pathlib import Path; p = Path('.boost-prepared/libs/locale/CMakeLists.txt'); p.is_file() and p.write_text(re.sub(r'source_group\s*\([^)]*\)', '', p.read_text(), flags=re.DOTALL))"
+python3 packaging/common/patch-boost-cmake.py .boost-prepared
 
 %build
 %if %{with cuda}
