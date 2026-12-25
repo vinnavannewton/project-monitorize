@@ -85,7 +85,8 @@ fi
 
 version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' pyproject.toml | head -n 1)"
 debian_version="$(sed -n 's/^monitorize (\([^)]*\)).*/\1/p' "${PACKAGE_DIR}/debian/changelog" | head -n 1)"
-[[ -n "${version}" && "${version}" == "${debian_version}" ]] || die "Project and DEB versions differ."
+debian_base_version="${debian_version%%-*}"
+[[ -n "${version}" && "${version}" == "${debian_base_version}" ]] || die "Project and DEB versions differ."
 sunshine_commit="$(metadata_value SUNSHINE_COMMIT)"
 [[ "${sunshine_commit}" == "$(git -C external/sunshine rev-parse HEAD)" ]] || die "Sunshine pin differs from the submodule."
 ffmpeg_tag="$(metadata_value SUNSHINE_FFMPEG_TAG)"
@@ -279,7 +280,7 @@ podman run "${run_options[@]}" \
         cp /work/monitorize_*.deb /artifacts/amd64/
     ' 2>&1 | tee -a "${build_log}"
 
-mapfile -t main_debs < <(find "${artifact_root}/amd64" -maxdepth 1 -type f -name "monitorize_${version}_amd64.deb" | sort)
+mapfile -t main_debs < <(find "${artifact_root}/amd64" -maxdepth 1 -type f -name "monitorize_${debian_version}_amd64.deb" | sort)
 (( ${#main_debs[@]} == 1 )) || die "Expected one primary ${target} DEB, found ${#main_debs[@]}."
 main_deb="${main_debs[0]}"
 if (( ! offline )); then
@@ -289,10 +290,13 @@ if (( ! offline )); then
         --volume "${main_deb}:/tmp/monitorize.deb:ro" "${IMAGE}" \
         bash -euxo pipefail -c '
             apt-get update
-            apt-get install -y --no-install-recommends /tmp/monitorize.deb desktop-file-utils
+            apt-get install -y --no-install-recommends /tmp/monitorize.deb binutils desktop-file-utils
             dpkg -V monitorize
             getent group monitorize-input
             getcap /usr/libexec/monitorize/sunshine | grep -q cap_sys_admin
+            ! dpkg-query -W -f="${Depends}\n" monitorize | grep -qi "libboost"
+            ! readelf -d /usr/libexec/monitorize/sunshine | grep -q "libboost_"
+            ! ldd /usr/libexec/monitorize/sunshine | grep -qE "not found|libboost_"
             test -x /usr/bin/monitorize
             test -x /usr/bin/monitorize-kde-virtual-output
             test -x /usr/libexec/monitorize/sunshine

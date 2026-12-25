@@ -111,6 +111,7 @@ namcap "/artifacts/$(basename "${package_file}")"
     printf 'build_deps_image=%s\n' "${MONITORIZE_DEPS_IMAGE_ID}"
     printf 'source_sha256=%s\n' "${MONITORIZE_SOURCE_SHA256}"
     printf 'ffmpeg_sha256=%s\n' "${SUNSHINE_FFMPEG_SHA256}"
+    printf 'boost_version=%s (static)\n' "${BOOST_VERSION}"
     printf 'boost_sha256=%s\n' "${BOOST_SHA256}"
     printf 'cuda_enabled=%s\n' "${MONITORIZE_ENABLE_CUDA:-1}"
     printf 'cuda_host_cc=%s\n' "${host_cc}"
@@ -121,5 +122,5 @@ namcap "/artifacts/$(basename "${package_file}")"
         printf 'cuda_version=%s\n' "$(/opt/cuda/bin/nvcc --version | tail -n 1)"
         pacman -Q cuda
     fi
-    pacman -Q gcc boost boost-libs nodejs npm python
+    pacman -Q gcc nodejs npm python
 } > /artifacts/build-manifest.txt

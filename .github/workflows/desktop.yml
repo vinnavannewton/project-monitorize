@@ -8,6 +8,7 @@ on:
       - "nix/**"
       - "packaging/**"
       - "pyproject.toml"
+      - "renovate.json5"
       - "scripts/**"
       - "flake.nix"
       - "flake.lock"
@@ -15,6 +16,9 @@ on:
       - ".gitmodules"
       - ".github/workflows/desktop.yml"
       - ".github/workflows/desktop-release.yml"
+      - ".github/workflows/desktop-package-revision.yml"
+      - ".github/workflows/desktop-compatibility.yml"
+      - ".github/workflows/obs-sync.yml"
   push:
     branches: [main, update/binaries, flatpak]
     paths:
@@ -22,6 +26,7 @@ on:
       - "nix/**"
       - "packaging/**"
       - "pyproject.toml"
+      - "renovate.json5"
       - "scripts/**"
       - "flake.nix"
       - "flake.lock"
@@ -29,6 +34,9 @@ on:
       - ".gitmodules"
       - ".github/workflows/desktop.yml"
       - ".github/workflows/desktop-release.yml"
+      - ".github/workflows/desktop-package-revision.yml"
+      - ".github/workflows/desktop-compatibility.yml"
+      - ".github/workflows/obs-sync.yml"
   workflow_dispatch:
 
 permissions:
@@ -145,6 +153,8 @@ jobs:
               assert re.search(rf"(?m)^%global sunshine_commit {sunshine}$", spec)
               assert "-DCUDA_FAIL_ON_MISSING=ON" in spec
               assert "-DSUNSHINE_ENABLE_CUDA=ON" in spec
+              assert "-DBOOST_USE_STATIC=ON" in spec
+              assert "-DBUILD_SHARED_LIBS=OFF" in spec
           arch_pkg = Path("packaging/arch/PKGBUILD").read_text()
           arch_sources = Path("packaging/arch/sources.conf").read_text()
           assert re.search(rf"(?m)^pkgver={re.escape(version)}$", arch_pkg)
@@ -153,7 +163,11 @@ jobs:
           assert 'local cuda_enabled=ON' in arch_pkg
           assert '-DCUDA_FAIL_ON_MISSING="${cuda_required}"' in arch_pkg
           assert '-DSUNSHINE_ENABLE_CUDA="${cuda_enabled}"' in arch_pkg
+          assert '-DBOOST_USE_STATIC=ON -DBUILD_SHARED_LIBS=OFF' in arch_pkg
           PYTHON
+          python3 scripts/sync-dependencies.py --check
+          bash -n packaging/common/compat-container-test.sh
+          ./packaging/obs/validate.sh
           git -C external/sunshine apply --check ../../packaging/sunshine-strict-selection.patch
           rpmspec -P packaging/rpm/monitorize.spec >/dev/null
           bash -n packaging/deb/build.sh packaging/deb/*/build.sh \
@@ -171,9 +185,11 @@ jobs:
           commit = subprocess.check_output(["git", "-C", "external/sunshine", "rev-parse", "HEAD"], text=True).strip()
           for target in ("debian-trixie", "ubuntu-24.04", "ubuntu-26.04"):
               directory = Path("packaging/deb") / target
-              assert re.match(rf"monitorize \({re.escape(version)}\)", (directory / "debian/changelog").read_text()), target
+              assert re.match(rf"monitorize \({re.escape(version)}(?:-[1-9][0-9]*)?\)", (directory / "debian/changelog").read_text()), target
               assert re.search(rf"(?m)^SUNSHINE_COMMIT = {commit}$", (directory / "sunshine.mk").read_text()), target
           rules = Path("packaging/deb/common/rules.mk").read_text()
           assert "-DCUDA_FAIL_ON_MISSING=ON" in rules
           assert "-DSUNSHINE_ENABLE_CUDA=ON" in rules
+          assert "-DBOOST_USE_STATIC=ON" in rules
+          assert "-DBUILD_SHARED_LIBS=OFF" in rules
           PYTHON

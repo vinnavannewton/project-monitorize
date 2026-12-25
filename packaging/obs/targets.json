@@ -1,0 +1,82 @@
+{
+  "api_url": "https://api.opensuse.org",
+  "web_url": "https://build.opensuse.org",
+  "download_base_placeholder": "https://download.opensuse.org/repositories/<OBS_PROJECT_PATH>",
+  "cuda_policy": {
+    "public_obs_cuda_enabled": false,
+    "nvenc_preserved": true,
+    "reason": "Public build.opensuse.org workers have no outbound network access and OBS licensing/source-only policy prohibits redistributing the proprietary NVIDIA CUDA Toolkit installer. OBS builds use SUNSHINE_ENABLE_CUDA=OFF, which preserves FFmpeg NVENC hardware encoding (via open-source nv-codec-headers + runtime libnvidia-encode.so.1), VA-API, Vulkan, Wayland, KWin, Portal, X11, and KMS capture, while omitting CUDA VRAM colorspace conversion and NvFBC. Full CUDA-enabled packages remain published on GitHub Releases."
+  },
+  "repositories": [
+    {
+      "monitorize_target": "arch",
+      "obs_repository": "Arch_Extra",
+      "obs_path_project": "Arch:Extra",
+      "obs_path_repository": "standard",
+      "package_format": "PKG",
+      "architectures": ["x86_64"],
+      "rebuild": "local",
+      "block": "local"
+    },
+    {
+      "monitorize_target": "fedora-44",
+      "obs_repository": "Fedora_44",
+      "obs_path_project": "Fedora:44",
+      "obs_path_repository": "standard",
+      "package_format": "RPM",
+      "architectures": ["x86_64"],
+      "rebuild": "transitive",
+      "block": "all"
+    },
+    {
+      "monitorize_target": "fedora-45",
+      "obs_repository": "Fedora_45",
+      "obs_path_project": "Fedora:45",
+      "obs_path_repository": "standard",
+      "package_format": "RPM",
+      "architectures": ["x86_64"],
+      "rebuild": "transitive",
+      "block": "all"
+    },
+    {
+      "monitorize_target": "tumbleweed",
+      "obs_repository": "openSUSE_Tumbleweed",
+      "obs_path_project": "openSUSE:Factory",
+      "obs_path_repository": "snapshot",
+      "package_format": "RPM",
+      "architectures": ["x86_64"],
+      "rebuild": "local",
+      "block": "local"
+    },
+    {
+      "monitorize_target": "ubuntu-24.04",
+      "obs_repository": "xUbuntu_24.04",
+      "obs_path_project": "Ubuntu:24.04",
+      "obs_path_repository": "universe",
+      "package_format": "DEB",
+      "architectures": ["x86_64"],
+      "rebuild": "transitive",
+      "block": "all"
+    },
+    {
+      "monitorize_target": "ubuntu-26.04",
+      "obs_repository": "xUbuntu_26.04",
+      "obs_path_project": "Ubuntu:26.04",
+      "obs_path_repository": "universe",
+      "package_format": "DEB",
+      "architectures": ["x86_64"],
+      "rebuild": "transitive",
+      "block": "all"
+    },
+    {
+      "monitorize_target": "debian-trixie",
+      "obs_repository": "Debian_13",
+      "obs_path_project": "Debian:13",
+      "obs_path_repository": "standard",
+      "package_format": "DEB",
+      "architectures": ["x86_64"],
+      "rebuild": "transitive",
+      "block": "all"
+    }
+  ]
+}

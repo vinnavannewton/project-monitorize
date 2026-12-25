@@ -4,6 +4,8 @@
 %global cuda_sha256 0f6d806ddd87230d2adbe8a6006a9d20144fdbda9de2d6acc677daa5d036417a
 %global sunshine_ffmpeg_tag v2026.1017.131201
 %global sunshine_ffmpeg_sha256 b2de5119cb0ab89cb6038acb75299b213f97a0c79d34557068add639511f8815
+%global boost_version 1.92.0
+%global boost_sha256 9bed76128d4e46755dbe818487788c6fceb6f72b378f4daa49b7e1e600d9088d
 %global cuda_libxml2_sha256 56637a1b406c68da030032da1191a063bf56df7fd4f99ec2ae4ec6431bf1ee4f
 %bcond_without cuda
 %global _firewalld_dir %{_prefix}/lib/firewalld
@@ -22,16 +24,13 @@ Source2:        monitorize.sysusers
 Source3:        https://download.opensuse.org/distribution/leap/15.6/repo/oss/x86_64/libxml2-2-2.10.3-150500.5.14.1.x86_64.rpm
 %endif
 Source4:        monitorize-rpmlintrc
+Source5:        https://github.com/boostorg/boost/releases/download/boost-%{boost_version}/boost-%{boost_version}-cmake.tar.xz
 ExclusiveArch:  x86_64
 
-BuildRequires:  boost-devel >= 1.89.0
+BuildRequires:  binutils
 %if %{with cuda}
 BuildRequires:  aria2
 %endif
-BuildRequires:  libboost_filesystem-devel
-BuildRequires:  libboost_locale-devel
-BuildRequires:  libboost_log-devel
-BuildRequires:  libboost_program_options-devel
 BuildRequires:  cmake >= 3.26
 %if %{with cuda}
 BuildRequires:  cpio
@@ -129,8 +128,11 @@ custom resolutions use the separately packaged helper suggested by this RPM.
 %autosetup
 python3 packaging/common/check-client-display-protocol.py external/sunshine
 patch --batch --forward -d external/sunshine -p1 < packaging/sunshine-strict-selection.patch
-mkdir .ffmpeg-prepared
+mkdir .ffmpeg-prepared .boost-prepared
 tar -xzf %{SOURCE1} -C .ffmpeg-prepared --strip-components=1 --no-same-owner
+tar -xJf %{SOURCE5} -C .boost-prepared --strip-components=1 --no-same-owner
+test -f .ffmpeg-prepared/lib/libavcodec.a
+test -f .boost-prepared/CMakeLists.txt
 
 %build
 %if %{with cuda}
@@ -191,8 +193,11 @@ cmake -B sunshine-build -S external/sunshine \
     -DCMAKE_INSTALL_PREFIX=%{_prefix} \
     -DBUILD_DOCS=OFF \
     -DBUILD_TESTS=OFF \
-    -DBOOST_USE_STATIC=OFF \
+    -DBOOST_USE_STATIC=ON \
+    -DBUILD_SHARED_LIBS=OFF \
     $cuda_args \
+    -DFETCHCONTENT_SOURCE_DIR_BOOST="$PWD/.boost-prepared" \
+    -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
     -DFFMPEG_PREPARED_BINARIES="$PWD/.ffmpeg-prepared" \
     -DGLAD_SKIP_PIP_INSTALL=ON \
     -DNPM=/usr/bin/npm \
@@ -268,7 +273,9 @@ python3 -c 'from pathlib import Path; compile(Path("%{buildroot}%{_libexecdir}/m
 test -d %{buildroot}%{_datadir}/monitorize/sunshine/assets/web
 test ! -e %{buildroot}%{_bindir}/sunshine
 test ! -e %{buildroot}/usr/local
-! ldd %{buildroot}%{_bindir}/monitorize-kde-virtual-output | grep -q 'not found'
+python3 packaging/common/check-elf-deps.py \
+    %{buildroot}%{_libexecdir}/monitorize/sunshine \
+    %{buildroot}%{_bindir}/monitorize-kde-virtual-output
 %{buildroot}%{_libexecdir}/monitorize/sunshine --version
 MONITORIZE_SUNSHINE_BIN=%{buildroot}%{_libexecdir}/monitorize/sunshine \
 MONITORIZE_SUNSHINE_ASSETS_DIR=%{buildroot}%{_datadir}/monitorize/sunshine/assets \

@@ -1,0 +1,52 @@
+<project name="__OBS_PROJECT__">
+  <title>__OBS_TITLE__</title>
+  <description>__OBS_DESCRIPTION__</description>
+  <person userid="__OBS_USER__" role="maintainer"/>
+  <build>
+    <enable/>
+  </build>
+  <publish>
+    <__OBS_PUBLISH_FLAG__/>
+  </publish>
+  <debuginfo>
+    <disable/>
+  </debuginfo>
+
+  <!-- Rolling distributions use rebuild="local" / block="local" to avoid
+       unnecessary rebuild storms while still rebuilding when direct build
+       dependencies change. -->
+  <repository name="Arch_Extra" rebuild="local" block="local">
+    <path project="Arch:Extra" repository="standard"/>
+    <arch>x86_64</arch>
+  </repository>
+
+  <repository name="openSUSE_Tumbleweed" rebuild="local" block="local">
+    <path project="openSUSE:Factory" repository="snapshot"/>
+    <arch>x86_64</arch>
+  </repository>
+
+  <repository name="Fedora_44" rebuild="transitive" block="all">
+    <path project="Fedora:44" repository="standard"/>
+    <arch>x86_64</arch>
+  </repository>
+
+  <repository name="Fedora_45" rebuild="transitive" block="all">
+    <path project="Fedora:45" repository="standard"/>
+    <arch>x86_64</arch>
+  </repository>
+
+  <repository name="xUbuntu_24.04" rebuild="transitive" block="all">
+    <path project="Ubuntu:24.04" repository="universe"/>
+    <arch>x86_64</arch>
+  </repository>
+
+  <repository name="xUbuntu_26.04" rebuild="transitive" block="all">
+    <path project="Ubuntu:26.04" repository="universe"/>
+    <arch>x86_64</arch>
+  </repository>
+
+  <repository name="Debian_13" rebuild="transitive" block="all">
+    <path project="Debian:13" repository="standard"/>
+    <arch>x86_64</arch>
+  </repository>
+</project>

@@ -1,0 +1,52 @@
+# Canonical Monitorize build-dependency versions and verified checksums.
+#
+# Renovate Bot tracks the `# renovate:` annotations in this file (modeled on
+# LizardByte/Sunshine's package-lock.cmake convention). After updating a version
+# or checksum here, run:
+#   ./scripts/sync-dependencies.py --write
+# to propagate changes to Arch, Fedora, Tumbleweed, Debian/Ubuntu, Flatpak,
+# and Nix packaging files, and verify consistency in CI with:
+#   ./scripts/sync-dependencies.py --check
+
+[sunshine]
+# Tracked via git-submodules manager on external/sunshine; synced here for
+# single-source verification across all native/Flatpak/Nix recipes.
+commit = "6d4b505fdf23cc299eb09081e8c636e6bf0f77c1"
+repo = "https://github.com/vinnavannewton/monitorize-sunshine.git"
+
+[boost]
+# renovate: datasource=github-release-attachments depName=boostorg/boost
+# versioning=regex:^boost-(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?<prerelease>\.[A-Za-z0-9.-]+)?$
+tag = "boost-1.92.0"
+version = "1.92.0"
+sha256 = "9bed76128d4e46755dbe818487788c6fceb6f72b378f4daa49b7e1e600d9088d"
+url_template = "https://github.com/boostorg/boost/releases/download/boost-{version}/boost-{version}-cmake.tar.xz"
+
+[ffmpeg]
+# renovate: datasource=github-releases depName=LizardByte/build-deps
+# versioning=loose
+tag = "v2026.1017.131201"
+x86_64_sha256 = "b2de5119cb0ab89cb6038acb75299b213f97a0c79d34557068add639511f8815"
+aarch64_sha256 = "fa6ca8f716922ebd4be222647bf972ec050af145406186787c43bfa0353f0a1d"
+x86_64_sri = "sha256-st5RGcsKuJy2A4rLdSmbIT+XoMedNFVwaK3WOVEfiBU="
+aarch64_sri = "sha256-+myo9xaSLr1L4iJke/ly7AUK8UVAYYZ4fEO/oDU/Ch0="
+
+[cuda.fedora_deb]
+version = "13.1.1"
+build = "590.48.01"
+sha256 = "24ff323723722781436804b392a48f691cb40de9808095d3e2192d0db6dfb8e4"
+
+[cuda.tumbleweed]
+version = "12.9.1"
+build = "575.57.08"
+sha256 = "0f6d806ddd87230d2adbe8a6006a9d20144fdbda9de2d6acc677daa5d036417a"
+
+[node]
+# renovate: datasource=node-version depName=node
+# versioning=node
+version = "22.16.0"
+sha256 = "f4cb75bb036f0d0eddf6b79d9596df1aaab9ddccd6a20bf489be5abe9467e84e"
+
+[libxml2_compat]
+url = "https://download.opensuse.org/distribution/leap/15.6/repo/oss/x86_64/libxml2-2-2.10.3-150500.5.14.1.x86_64.rpm"
+sha256 = "56637a1b406c68da030032da1191a063bf56df7fd4f99ec2ae4ec6431bf1ee4f"

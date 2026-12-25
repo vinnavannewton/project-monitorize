@@ -1,0 +1,415 @@
+name: Desktop distribution compatibility
+
+on:
+  schedule:
+    - cron: '23 */12 * * *'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Target to test (or 'all')"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - arch
+          - cachyos
+          - fedora-44
+          - fedora-45
+          - tumbleweed
+          - ubuntu-24.04
+          - ubuntu-26.04
+          - debian-trixie
+          - flatpak
+          - nix
+      release_tag:
+        description: "Published monitorize-v* release tag to test (blank = latest published release)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-compatibility-${{ inputs.target || 'all' }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Resolve latest release and target matrix
+    runs-on: ubuntu-24.04
+    outputs:
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+      release_version: ${{ steps.resolve.outputs.release_version }}
+      native_matrix: ${{ steps.resolve.outputs.native_matrix }}
+      run_native: ${{ steps.resolve.outputs.run_native }}
+      run_flatpak: ${{ steps.resolve.outputs.run_flatpak }}
+      run_nix: ${{ steps.resolve.outputs.run_nix }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve published release and matrix
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SELECTED_TARGET: ${{ inputs.target || 'all' }}
+          REQUESTED_TAG: ${{ inputs.release_tag || '' }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${REQUESTED_TAG}" ]]; then
+            release_tag="${REQUESTED_TAG}"
+          else
+            release_tag="$(gh release list --repo "${GH_REPO}" --exclude-drafts --exclude-pre-releases --limit 20 --json tagName \
+              | python3 -c 'import json, re, sys; tags=[r["tagName"] for r in json.load(sys.stdin) if re.fullmatch(r"monitorize-v[0-9]+(\.[0-9]+){1,2}", r["tagName"])]; print(tags[0] if tags else "")')"
+          fi
+          release_version="${release_tag#monitorize-v}"
+          echo "release_tag=${release_tag}" >> "${GITHUB_OUTPUT}"
+          echo "release_version=${release_version}" >> "${GITHUB_OUTPUT}"
+
+          if [[ "${SELECTED_TARGET}" == "flatpak" || "${SELECTED_TARGET}" == "nix" ]]; then
+            echo 'native_matrix={"include":[]}' >> "${GITHUB_OUTPUT}"
+            echo "run_native=false" >> "${GITHUB_OUTPUT}"
+          else
+            matrix="$(python3 scripts/package-assets.py compat-matrix --target "${SELECTED_TARGET}")"
+            echo "native_matrix=${matrix}" >> "${GITHUB_OUTPUT}"
+            echo "run_native=true" >> "${GITHUB_OUTPUT}"
+          fi
+
+          if [[ "${SELECTED_TARGET}" == "all" || "${SELECTED_TARGET}" == "flatpak" ]]; then
+            echo "run_flatpak=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "run_flatpak=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+          if [[ "${SELECTED_TARGET}" == "all" || "${SELECTED_TARGET}" == "nix" ]]; then
+            echo "run_nix=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "run_nix=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+  native-compat:
+    name: Compat ${{ matrix.label }}
+    needs: plan
+    if: ${{ needs.plan.outputs.run_native == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.native_matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download published package and test on updated distribution
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
+          RELEASE_VERSION: ${{ needs.plan.outputs.release_version }}
+          TARGET: ${{ matrix.target }}
+          ASSET_TARGET: ${{ matrix.asset_target }}
+          IMAGE: ${{ matrix.image }}
+          PM: ${{ matrix.package_manager }}
+        run: |
+          set -uo pipefail
+          mkdir -p compat-out
+
+          if [[ -z "${RELEASE_TAG}" ]]; then
+            python3 - <<'PYTHON'
+            import json, os
+            from pathlib import Path
+            Path("compat-out/result.json").write_text(json.dumps({
+                "target": os.environ["TARGET"],
+                "package_manager": os.environ["PM"],
+                "asset": "-",
+                "release_tag": "-",
+                "status": "unavailable",
+                "failure_kind": "artifact_unavailable",
+                "failed_step": "resolve-release",
+                "diagnostic": "No published monitorize-v* GitHub Release found.",
+            }, indent=2) + "\n")
+            PYTHON
+            exit 0
+          fi
+
+          # Select the newest published asset for this target (prefer highest revision if present).
+          gh release view "${RELEASE_TAG}" --repo "${GH_REPO}" --json assets > release-assets.json
+          asset_name="$(python3 - <<'PYTHON'
+          import json, os, re, subprocess, sys
+          from pathlib import Path
+
+          assets = [a["name"] for a in json.loads(Path("release-assets.json").read_text()).get("assets", [])]
+          base = subprocess.check_output(
+              [sys.executable, "scripts/package-assets.py", "name", os.environ["ASSET_TARGET"], os.environ["RELEASE_VERSION"]],
+              text=True,
+          ).strip()
+          # Match base or revisioned monitorize-<ver>-<rev>-<distro>-<arch>.<ext>
+          prefix, suffix = base.split(os.environ["RELEASE_VERSION"], 1)
+          rev_re = re.compile(rf"^{re.escape(prefix)}{re.escape(os.environ['RELEASE_VERSION'])}-([1-9][0-9]*){re.escape(suffix)}$")
+          candidates = []
+          for name in assets:
+              if name == base:
+                  candidates.append((1, name))
+              else:
+                  m = rev_re.match(name)
+                  if m:
+                      candidates.append((int(m.group(1)), name))
+          if candidates:
+              candidates.sort()
+              print(candidates[-1][1])
+          PYTHON
+          )"
+
+          if [[ -z "${asset_name}" ]]; then
+            python3 - <<'PYTHON'
+            import json, os
+            from pathlib import Path
+            Path("compat-out/result.json").write_text(json.dumps({
+                "target": os.environ["TARGET"],
+                "package_manager": os.environ["PM"],
+                "asset": "-",
+                "release_tag": os.environ["RELEASE_TAG"],
+                "status": "unavailable",
+                "failure_kind": "artifact_unavailable",
+                "failed_step": "download-asset",
+                "diagnostic": f"No published package asset for target '{os.environ['ASSET_TARGET']}' in {os.environ['RELEASE_TAG']}.",
+            }, indent=2) + "\n")
+            PYTHON
+            exit 0
+          fi
+
+          if ! gh release download "${RELEASE_TAG}" --repo "${GH_REPO}" --pattern "${asset_name}" --output "compat-out/${asset_name}"; then
+            python3 - <<'PYTHON'
+            import json, os
+            from pathlib import Path
+            Path("compat-out/result.json").write_text(json.dumps({
+                "target": os.environ["TARGET"],
+                "package_manager": os.environ["PM"],
+                "asset": os.environ.get("asset_name", "-"),
+                "release_tag": os.environ["RELEASE_TAG"],
+                "status": "failed",
+                "failure_kind": "infrastructure_failure",
+                "failed_step": "download-asset",
+                "diagnostic": "gh release download failed (transient network/API issue).",
+            }, indent=2) + "\n")
+            PYTHON
+            exit 0
+          fi
+
+          if ! podman pull "${IMAGE}" 2>&1 | tee compat-out/pull.log; then
+            python3 - <<'PYTHON'
+            import json, os
+            from pathlib import Path
+            Path("compat-out/result.json").write_text(json.dumps({
+                "target": os.environ["TARGET"],
+                "package_manager": os.environ["PM"],
+                "asset": os.environ.get("asset_name", "-"),
+                "release_tag": os.environ["RELEASE_TAG"],
+                "status": "failed",
+                "failure_kind": "infrastructure_failure",
+                "failed_step": "pull-image",
+                "diagnostic": f"Could not pull container image {os.environ['IMAGE']}.",
+            }, indent=2) + "\n")
+            PYTHON
+            exit 0
+          fi
+
+          podman run --rm --arch amd64 --cap-add SETFCAP --security-opt label=disable \
+            --env "COMPAT_TARGET=${TARGET}" \
+            --env "COMPAT_PM=${PM}" \
+            --env "COMPAT_ASSET=${asset_name}" \
+            --env "COMPAT_RELEASE_TAG=${RELEASE_TAG}" \
+            --volume "${PWD}/compat-out/${asset_name}:/tmp/monitorize-pkg:ro" \
+            --volume "${PWD}/packaging/common/check-elf-deps.py:/compat/check-elf-deps.py:ro" \
+            --volume "${PWD}/packaging/common/compat-container-test.sh:/compat/compat-container-test.sh:ro" \
+            --volume "${PWD}/compat-out:/compat-out" \
+            "${IMAGE}" /bin/bash /compat/compat-container-test.sh \
+            2>&1 | tee compat-out/container.log || true
+
+      - name: Upload target compatibility logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compat-logs-${{ matrix.target }}
+          path: compat-out/*
+          if-no-files-found: warn
+          retention-days: 14
+
+  flatpak-compat:
+    name: Compat Flatpak
+    needs: plan
+    if: ${{ needs.plan.outputs.run_flatpak == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate Flatpak manifest, metadata, and runtime availability
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
+        run: |
+          set -uo pipefail
+          mkdir -p compat-out
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends flatpak appstream
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+          status="passed"
+          kind="none"
+          step=""
+          diag="Flatpak manifest, AppStream metainfo, and Freedesktop 25.08 runtime verified."
+
+          if ! appstreamcli validate --no-net packaging/flatpak/com.vinnavan.monitorize.metainfo.xml 2>&1 | tee compat-out/appstream.log; then
+            status="failed"
+            kind="dependency_abi_failure"
+            step="appstream-validate"
+            diag="Flatpak AppStream metainfo validation failed."
+          fi
+
+          if [[ "${status}" == "passed" ]]; then
+            if ! flatpak remote-info --user flathub org.freedesktop.Platform//25.08 > compat-out/runtime-info.txt 2>&1; then
+              status="failed"
+              kind="infrastructure_failure"
+              step="runtime-check"
+              diag="Could not query org.freedesktop.Platform//25.08 on Flathub."
+            fi
+          fi
+
+          # Check if a published .flatpak bundle exists on the latest release.
+          bundle_note="No published .flatpak bundle asset on ${RELEASE_TAG:-latest}; validated manifest and runtime availability only."
+          if [[ -n "${RELEASE_TAG}" ]]; then
+            if gh release view "${RELEASE_TAG}" --repo "${GH_REPO}" --json assets | grep -q '\.flatpak'; then
+              bundle_note="Published .flatpak asset detected on ${RELEASE_TAG}."
+            fi
+          fi
+
+          python3 - "${status}" "${kind}" "${step}" "${diag} ${bundle_note}" <<'PYTHON'
+          import json, os, sys
+          from pathlib import Path
+          status, kind, step, diag = sys.argv[1:5]
+          Path("compat-out/result.json").write_text(json.dumps({
+              "target": "flatpak",
+              "package_manager": "flatpak",
+              "asset": "com.vinnavan.monitorize.yml",
+              "release_tag": os.environ.get("RELEASE_TAG") or "-",
+              "status": status,
+              "failure_kind": kind,
+              "failed_step": step,
+              "diagnostic": diag,
+          }, indent=2) + "\n")
+          PYTHON
+
+      - name: Upload Flatpak compatibility logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compat-logs-flatpak
+          path: compat-out/*
+          retention-days: 14
+
+  nix-compat:
+    name: Compat NixOS (flake evaluation)
+    needs: plan
+    if: ${{ needs.plan.outputs.run_nix == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          github_access_token: ${{ github.token }}
+
+      - name: Evaluate Nix flake and derivations
+        env:
+          RELEASE_TAG: ${{ needs.plan.outputs.release_tag }}
+        run: |
+          set -uo pipefail
+          mkdir -p compat-out
+          status="passed"
+          kind="none"
+          step=""
+          diag="nix flake check and x86_64/aarch64 CUDA/no-CUDA derivation evaluations passed."
+
+          if ! nix flake check --no-build --all-systems --no-update-lock-file 2>&1 | tee compat-out/nix-check.log; then
+            status="failed"
+            kind="dependency_abi_failure"
+            step="nix-flake-check"
+            diag="nix flake check failed (see nix-check.log)."
+          fi
+
+          if [[ "${status}" == "passed" ]]; then
+            for system in x86_64-linux aarch64-linux; do
+              for package in monitorize monitorize-no-cuda; do
+                if ! nix eval --raw --no-update-lock-file ".#packages.${system}.${package}.drvPath" >> compat-out/nix-eval.log 2>&1; then
+                  status="failed"
+                  kind="dependency_abi_failure"
+                  step="nix-eval-${system}-${package}"
+                  diag="Failed evaluating .#packages.${system}.${package}"
+                  break 2
+                fi
+                echo "" >> compat-out/nix-eval.log
+              done
+            done
+          fi
+
+          python3 - "${status}" "${kind}" "${step}" "${diag}" <<'PYTHON'
+          import json, os, sys
+          from pathlib import Path
+          status, kind, step, diag = sys.argv[1:5]
+          Path("compat-out/result.json").write_text(json.dumps({
+              "target": "nix",
+              "package_manager": "nix",
+              "asset": "flake.nix",
+              "release_tag": os.environ.get("RELEASE_TAG") or "-",
+              "status": status,
+              "failure_kind": kind,
+              "failed_step": step,
+              "diagnostic": diag,
+          }, indent=2) + "\n")
+          PYTHON
+
+      - name: Upload Nix compatibility logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: compat-logs-nix
+          path: compat-out/*
+          retention-days: 14
+
+  report:
+    name: Publish compatibility report and sync issues
+    needs: [plan, native-compat, flatpak-compat, nix-compat]
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all compatibility results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: compat-logs-*
+          path: compat-results
+
+      - name: Generate report and deduplicated GitHub issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          sync_flag=()
+          if [[ "${GITHUB_EVENT_NAME}" == "schedule" ]]; then
+            sync_flag=(--sync-issues)
+          fi
+          python3 scripts/report-compat-issues.py compat-results \
+            --summary-file "${GITHUB_STEP_SUMMARY}" \
+            --run-url "${run_url}" \
+            "${sync_flag[@]}"

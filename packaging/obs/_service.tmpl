@@ -1,0 +1,9 @@
+<!-- Optional OBS source service template (mode="manual").
+     Monitorize prepares deterministic, checksum-verified source tarballs via
+     packaging/obs/prepare.sh before uploading to OBS so build workers remain
+     100% offline and reproducible. -->
+<services>
+  <service name="set_version" mode="manual">
+    <param name="version">__MONITORIZE_VERSION__</param>
+  </service>
+</services>

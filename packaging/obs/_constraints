@@ -1,0 +1,14 @@
+<!-- Justified OBS build worker constraints for Monitorize.
+     Compiling Sunshine (C++20) + static Boost + Vite web UI requires at least
+     6 GiB RAM and 12 GiB scratch disk to avoid OOM/ENOSPC on small workers. -->
+<constraints>
+  <hardware>
+    <disk>
+      <size unit="G">12</size>
+    </disk>
+    <memory>
+      <size unit="G">6</size>
+    </memory>
+    <processors>4</processors>
+  </hardware>
+</constraints>

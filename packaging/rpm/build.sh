@@ -248,10 +248,13 @@ podman run --rm \
     --volume "${main_rpm}:/tmp/monitorize.rpm:ro" \
     "${IMAGE}" \
     bash -euxo pipefail -c '
-        dnf -y --setopt=install_weak_deps=False install /tmp/monitorize.rpm desktop-file-utils
+        dnf -y --setopt=install_weak_deps=False install /tmp/monitorize.rpm binutils desktop-file-utils
         test ! -e /root/.config/monitorize
         rpm -V monitorize
         rpm -q --filecaps monitorize | grep -q "cap_sys_admin"
+        ! rpm -qR monitorize | grep -qi "libboost_"
+        ! readelf -d /usr/libexec/monitorize/sunshine | grep -q "libboost_"
+        ! ldd /usr/libexec/monitorize/sunshine | grep -qE "not found|libboost_"
         getent group monitorize-input
         test -x /usr/bin/monitorize
         test -x /usr/bin/monitorize-kde-virtual-output

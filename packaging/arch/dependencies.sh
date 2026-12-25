@@ -2,7 +2,7 @@
 # Shared by the local PKGBUILD and the prepared Podman image.
 
 monitorize_runtime_deps=(
-    acl avahi boost-libs curl glib2 glibc iproute2 kmod libcap libdrm
+    acl avahi curl glib2 glibc iproute2 kmod libcap libdrm
     libevdev libgcc libglvnd libpipewire libpulse libstdc++ libva libva-utils libvdpau libx11 libxcb libxcursor
     libxfixes libxi libxinerama libxrandr libxtst mesa miniupnpc nftables numactl
     openssl opus pipewire polkit python python-cairo python-dbus
@@ -11,7 +11,7 @@ monitorize_runtime_deps=(
 )
 
 monitorize_build_deps=(
-    base-devel boost cmake curl desktop-file-utils git glib2-devel glslang
+    base-devel binutils cmake curl desktop-file-utils git glib2-devel glslang
     libgudev namcap nlohmann-json nodejs npm patch pkgconf
     python-build python-installer python-setuptools python-wheel shaderc
     vulkan-headers wayland-protocols

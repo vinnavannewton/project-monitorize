@@ -1,0 +1,225 @@
+name: Desktop package revision
+
+on:
+  push:
+    tags:
+      - "monitorize-pkg-*"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Single distribution target to rebuild"
+        required: true
+        type: choice
+        options:
+          - arch
+          - fedora-45
+          - fedora-44
+          - tumbleweed
+          - debian-trixie
+          - ubuntu-24.04
+          - ubuntu-26.04
+      publish_to_release:
+        description: "Attach revisioned artifact to existing monitorize-v<VERSION> GitHub Release (never overwrites existing assets)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-package-revision-${{ github.ref }}-${{ inputs.target || 'tag' }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate package revision target
+    runs-on: ubuntu-24.04
+    outputs:
+      target: ${{ steps.resolve.outputs.target }}
+      version: ${{ steps.resolve.outputs.version }}
+      revision: ${{ steps.resolve.outputs.revision }}
+      asset_name: ${{ steps.resolve.outputs.asset_name }}
+      release_tag: ${{ steps.resolve.outputs.release_tag }}
+      should_publish: ${{ steps.resolve.outputs.should_publish }}
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Resolve target, version, and revision
+        id: resolve
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            if [[ ! "${GITHUB_REF_NAME}" =~ ^monitorize-pkg-([a-z0-9.-]+)-v((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))?)-r([1-9][0-9]*)$ ]]; then
+              echo "Tag ${GITHUB_REF_NAME} must match monitorize-pkg-<target>-v<version>-r<rev> (for example monitorize-pkg-arch-v0.42-r2)." >&2
+              exit 1
+            fi
+            target="${BASH_REMATCH[1]}"
+            expected_version="${BASH_REMATCH[2]}"
+            expected_revision="${BASH_REMATCH[6]}"
+            should_publish="true"
+            git fetch --no-tags origin main:refs/remotes/origin/main
+            tag_commit="$(git rev-list -n 1 "${GITHUB_REF_NAME}")"
+            if ! git merge-base --is-ancestor "${tag_commit}" origin/main; then
+              echo "Tag ${GITHUB_REF_NAME} does not point to a commit on origin/main." >&2
+              exit 1
+            fi
+          else
+            target="${{ inputs.target }}"
+            expected_version="$(python3 -c 'import tomllib; from pathlib import Path; print(tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"])')"
+            expected_revision="$(python3 scripts/package-assets.py revision "${target}")"
+            should_publish="${{ inputs.publish_to_release }}"
+          fi
+
+          python3 - "${target}" "${expected_version}" "${expected_revision}" <<'PYTHON'
+          import json
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          target, expected_version, expected_revision = sys.argv[1], sys.argv[2], int(sys.argv[3])
+          app_version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+          if app_version != expected_version:
+              raise SystemExit(f"Expected app version {expected_version}, found pyproject.toml={app_version}")
+          revisions = json.loads(Path("packaging/revisions.json").read_text())
+          if target not in revisions["targets"]:
+              raise SystemExit(f"Unknown target: {target}")
+          actual_rev = int(revisions["targets"][target]["revision"])
+          if actual_rev != expected_revision:
+              raise SystemExit(f"Target {target} revision in packaging/revisions.json is {actual_rev}, expected {expected_revision}")
+          PYTHON
+
+          asset_name="$(python3 scripts/package-assets.py name "${target}" "${expected_version}" --revision "${expected_revision}" --include-revision)"
+          echo "target=${target}" >> "${GITHUB_OUTPUT}"
+          echo "version=${expected_version}" >> "${GITHUB_OUTPUT}"
+          echo "revision=${expected_revision}" >> "${GITHUB_OUTPUT}"
+          echo "asset_name=${asset_name}" >> "${GITHUB_OUTPUT}"
+          echo "release_tag=monitorize-v${expected_version}" >> "${GITHUB_OUTPUT}"
+          echo "should_publish=${should_publish}" >> "${GITHUB_OUTPUT}"
+
+  build:
+    name: Rebuild ${{ needs.validate.outputs.target }} (${{ needs.validate.outputs.version }}-${{ needs.validate.outputs.revision }})
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Reclaim runner disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          sudo apt-get clean
+          df -h /
+
+      - name: Checkout sources
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Build and smoke-test target package
+        env:
+          TARGET: ${{ needs.validate.outputs.target }}
+          MONITORIZE_BUILD_JOBS: "2"
+          MONITORIZE_RELEASE_COMPRESSION: "1"
+        run: |
+          set -euo pipefail
+          case "${TARGET}" in
+            arch) ./packaging/arch/build.sh ;;
+            fedora-45) ./packaging/rpm/fedora-45/build.sh ;;
+            fedora-44) ./packaging/rpm/fedora-44/build.sh ;;
+            tumbleweed) ./packaging/tumbleweed/build.sh ;;
+            debian-trixie) ./packaging/deb/debian-trixie/build.sh ;;
+            ubuntu-24.04) ./packaging/deb/ubuntu-24.04/build.sh ;;
+            ubuntu-26.04) ./packaging/deb/ubuntu-26.04/build.sh ;;
+            *) echo "Unknown target: ${TARGET}" >&2; exit 2 ;;
+          esac
+
+      - name: Stage revisioned asset and provenance metadata
+        env:
+          TARGET: ${{ needs.validate.outputs.target }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          REVISION: ${{ needs.validate.outputs.revision }}
+          ASSET_NAME: ${{ needs.validate.outputs.asset_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p revision-assets
+          built_path="$(python3 scripts/package-assets.py path "${TARGET}" "${VERSION}")"
+          test -s "${built_path}"
+          cp "${built_path}" "revision-assets/${ASSET_NAME}"
+          sha256sum "revision-assets/${ASSET_NAME}" > "revision-assets/${ASSET_NAME}.sha256"
+          python3 - <<'PYTHON'
+          import json
+          import os
+          import subprocess
+          import tomllib
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          deps = tomllib.loads(Path("packaging/dependencies.toml").read_text())
+          metadata = {
+              "target": os.environ["TARGET"],
+              "version": os.environ["VERSION"],
+              "revision": int(os.environ["REVISION"]),
+              "asset": os.environ["ASSET_NAME"],
+              "source_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+              "sunshine_commit": deps["sunshine"]["commit"],
+              "boost_version": deps["boost"]["version"],
+              "ffmpeg_tag": deps["ffmpeg"]["tag"],
+              "built_at_utc": datetime.now(timezone.utc).isoformat(),
+          }
+          Path(f"revision-assets/{os.environ['ASSET_NAME']}.metadata.json").write_text(
+              json.dumps(metadata, indent=2) + "\n"
+          )
+          PYTHON
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: monitorize-revision-${{ needs.validate.outputs.target }}-${{ needs.validate.outputs.version }}-r${{ needs.validate.outputs.revision }}
+          path: revision-assets/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+  publish:
+    name: Attach revisioned asset to GitHub Release
+    needs: [validate, build]
+    if: ${{ needs.validate.outputs.should_publish == 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download staged revision artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: monitorize-revision-${{ needs.validate.outputs.target }}-${{ needs.validate.outputs.version }}-r${{ needs.validate.outputs.revision }}
+          path: revision-assets
+
+      - name: Verify no silent overwrite and upload to existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.validate.outputs.release_tag }}
+          ASSET_NAME: ${{ needs.validate.outputs.asset_name }}
+        run: |
+          set -euo pipefail
+          gh release view "${RELEASE_TAG}" --json assets > existing-release.json
+          python3 - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+
+          release = json.loads(Path("existing-release.json").read_text())
+          existing = {a["name"] for a in release.get("assets", [])}
+          target_asset = os.environ["ASSET_NAME"]
+          if target_asset in existing:
+              raise SystemExit(
+                  f"Refusing to overwrite existing release asset {target_asset} on {os.environ['RELEASE_TAG']}."
+              )
+          PYTHON
+          gh release upload "${RELEASE_TAG}" "revision-assets/${ASSET_NAME}" "revision-assets/${ASSET_NAME}.sha256"

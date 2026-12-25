@@ -1,0 +1,157 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Automated dependency management for Monitorize (modeled on LizardByte/Sunshine).",
+  "extends": [
+    "config:recommended",
+    ":semanticCommitsDisabled",
+    ":prHourlyLimit2",
+    ":prConcurrentLimit5"
+  ],
+  "timezone": "UTC",
+  "schedule": [
+    "before 06:00 on Monday"
+  ],
+  "labels": [
+    "dependencies"
+  ],
+  "automerge": false,
+  "platformAutomerge": false,
+  "dependencyDashboard": true,
+  "dependencyDashboardTitle": "Dependency Dashboard",
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/build/**",
+    "**/build-dir/**",
+    "**/dist/**",
+    "external/sunshine/**",
+    "AI-Wiki/**"
+  ],
+  "git-submodules": {
+    "enabled": true
+  },
+  "nix": {
+    "enabled": true
+  },
+  "pep621": {
+    "enabled": true
+  },
+  "github-actions": {
+    "enabled": true
+  },
+  "customManagers": [
+    {
+      "description": "Track pinned build dependencies (Boost, FFmpeg build-deps, Node.js) in packaging/dependencies.toml using LizardByte-style # renovate: annotations.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^packaging/dependencies\\.toml$/"
+      ],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[^\\s]+) depName=(?<depName>[^\\s]+)(?: packageName=(?<packageName>[^\\s]+))?\\n(?:# versioning=(?<versioning>[^\\s]+)\\n)?(?:tag|version) = \"(?<currentValue>[^\"]+)\""
+      ]
+    },
+    {
+      "description": "Track Flatpak module archive versions in packaging/flatpak/com.vinnavan.monitorize.yml.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^packaging/flatpak/com\\.vinnavan\\.monitorize\\.yml$/"
+      ],
+      "matchStrings": [
+        "url:\\s+https://github\\.com/(?<depName>intel/libva-utils)/releases/download/(?<currentValue>[^/]+)/",
+        "url:\\s+https://github\\.com/(?<depName>NixOS/patchelf)/releases/download/(?<currentValue>[^/]+)/"
+      ],
+      "datasourceTemplate": "github-releases"
+    },
+    {
+      "description": "Track Flatpak wlr-randr release archive from GitLab.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^packaging/flatpak/com\\.vinnavan\\.monitorize\\.yml$/"
+      ],
+      "matchStrings": [
+        "url:\\s+https://gitlab\\.freedesktop\\.org/(?<depName>emersion/wlr-randr)/-/archive/(?<currentValue>[^/]+)/"
+      ],
+      "datasourceTemplate": "gitlab-tags",
+      "registryUrlTemplate": "https://gitlab.freedesktop.org"
+    },
+    {
+      "description": "Track Flatpak FFmpeg prebuilt release tag in packaging/flatpak/modules/ffmpeg.json.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^packaging/flatpak/modules/ffmpeg\\.json$/"
+      ],
+      "matchStrings": [
+        "\"url\":\\s+\"https://github\\.com/(?<depName>LizardByte/build-deps)/releases/download/(?<currentValue>[^/]+)/"
+      ],
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "loose"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Group all GitHub Actions workflow updates into a single PR.",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "groupName": "GitHub Actions",
+      "automerge": false
+    },
+    {
+      "description": "Group Boost static-build updates and require manual checksum sync + CI validation.",
+      "matchPackageNames": [
+        "boostorg/boost"
+      ],
+      "groupName": "Boost (static build dependency)",
+      "minimumReleaseAge": "3 days",
+      "automerge": false,
+      "prBodyNotes": [
+        "After merging or updating this PR, run `./scripts/sync-dependencies.py --update-checksums` to update verified SHA256 hashes and propagate the Boost pin across Arch, Tumbleweed, Debian/Ubuntu, and Flatpak packaging."
+      ]
+    },
+    {
+      "description": "Group LizardByte FFmpeg build-deps updates.",
+      "matchPackageNames": [
+        "LizardByte/build-deps"
+      ],
+      "groupName": "Sunshine FFmpeg build-deps",
+      "automerge": false,
+      "prBodyNotes": [
+        "Run `./scripts/sync-dependencies.py --update-checksums` to refresh x86_64/aarch64 SHA256 and Nix SRI checksums across all packaging recipes."
+      ]
+    },
+    {
+      "description": "Track Monitorize Sunshine fork submodule updates without touching fork internals.",
+      "matchManagers": [
+        "git-submodules"
+      ],
+      "groupName": "Sunshine submodule",
+      "automerge": false,
+      "prBodyNotes": [
+        "Verify that all Monitorize-specific patches (`packaging/sunshine-strict-selection.patch`, Flatpak patches) still apply cleanly and run `./scripts/sync-dependencies.py --write`."
+      ]
+    },
+    {
+      "description": "Group Python packaging dependencies from pyproject.toml.",
+      "matchManagers": [
+        "pep621"
+      ],
+      "groupName": "Python dependencies",
+      "automerge": false
+    },
+    {
+      "description": "Group Nix flake.lock updates.",
+      "matchManagers": [
+        "nix"
+      ],
+      "groupName": "Nix flake inputs",
+      "automerge": false
+    },
+    {
+      "description": "Group Flatpak module updates.",
+      "matchFileNames": [
+        "packaging/flatpak/**"
+      ],
+      "groupName": "Flatpak build sources",
+      "automerge": false
+    }
+  ]
+}

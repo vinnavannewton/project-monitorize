@@ -1,0 +1,130 @@
+name: Open Build Service sync
+
+on:
+  push:
+    tags:
+      - "monitorize-v*"
+      - "monitorize-pkg-*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Validate and prepare OBS sources without uploading (no credentials needed)"
+        required: false
+        default: true
+        type: boolean
+      target:
+        description: "Target to prepare (or 'all')"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - arch
+          - fedora
+          - tumbleweed
+          - ubuntu-24.04
+          - ubuntu-26.04
+          - debian-trixie
+      promote_to_stable:
+        description: "Promote verified staging package to stable OBS project (requires MONITORIZE_OBS_ENABLED=true)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: obs-sync-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare-and-validate:
+    name: Prepare and validate OBS sources
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Run credential-free OBS validation
+        run: ./packaging/obs/validate.sh
+
+      - name: Prepare OBS package metadata
+        env:
+          SELECTED_TARGET: ${{ inputs.target || 'all' }}
+        run: |
+          ./packaging/obs/prepare.sh \
+            --output-dir dist/obs/prepared \
+            --target "${SELECTED_TARGET}" \
+            --metadata-only
+
+      - name: Upload prepared OBS metadata for inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: obs-prepared-metadata
+          path: dist/obs/prepared/monitorize/*
+          retention-days: 7
+
+  sync-obs:
+    name: Sync sources to build.opensuse.org
+    needs: prepare-and-validate
+    if: >-
+      vars.MONITORIZE_OBS_ENABLED == 'true' &&
+      (github.event_name == 'push' || inputs.dry_run == false)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install osc CLI
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends osc
+
+      - name: Configure OBS credentials from GitHub Secrets
+        env:
+          OBS_USER: ${{ secrets.OBS_USER }}
+          OBS_PASSWORD: ${{ secrets.OBS_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${OBS_USER}" || -z "${OBS_PASSWORD}" ]]; then
+            echo "Error: OBS_USER and OBS_PASSWORD secrets must be configured when MONITORIZE_OBS_ENABLED=true." >&2
+            exit 1
+          fi
+          mkdir -p "${HOME}/.config/osc"
+          umask 077
+          cat > "${HOME}/.config/osc/oscrc" <<EOF
+          [general]
+          apiurl = https://api.opensuse.org
+          [https://api.opensuse.org]
+          user = ${OBS_USER}
+          pass = ${OBS_PASSWORD}
+          EOF
+
+      - name: Sync to OBS staging or promote to stable
+        env:
+          STAGING_PROJECT: ${{ vars.OBS_STAGING_PROJECT }}
+          STABLE_PROJECT: ${{ vars.OBS_STABLE_PROJECT }}
+          SELECTED_TARGET: ${{ inputs.target || 'all' }}
+          PROMOTE: ${{ inputs.promote_to_stable || false }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${STAGING_PROJECT}" ]]; then
+            echo "Error: OBS_STAGING_PROJECT repository variable must be set." >&2
+            exit 1
+          fi
+          if [[ "${PROMOTE}" == "true" ]]; then
+            if [[ -z "${STABLE_PROJECT}" ]]; then
+              echo "Error: OBS_STABLE_PROJECT repository variable must be set for promotion." >&2
+              exit 1
+            fi
+            ./packaging/obs/sync.sh --project "${STAGING_PROJECT}" --promote "${STABLE_PROJECT}"
+          else
+            ./packaging/obs/sync.sh --project "${STAGING_PROJECT}" --target "${SELECTED_TARGET}" --fetch-sources
+          fi

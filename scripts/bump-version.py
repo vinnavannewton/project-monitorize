@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -139,13 +140,23 @@ def prepare(new: str, now: datetime) -> tuple[str, dict[str, str]]:
         match = re.match(r"monitorize \(([^)]+)\) (\S+); urgency=medium\n", history)
         if match is None:
             raise BumpError(f"missing current changelog header in {relative}")
-        check_version(match.group(1), old, relative, "changelog version")
+        deb_base_version = match.group(1).split("-", 1)[0]
+        check_version(deb_base_version, old, relative, "changelog version")
         if match.group(2) != codename:
             raise BumpError(f"{relative} has distribution {match.group(2)}; expected {codename}")
         entry = (f"monitorize ({new}) {codename}; urgency=medium\n\n"
                  f"  * Release Monitorize {new}.\n\n"
                  f" -- {MAINTAINER}  {format_datetime(now)}\n\n")
         changes[relative] = entry + history
+
+    revisions_rel = "packaging/revisions.json"
+    if (ROOT / revisions_rel).is_file():
+        revisions = json.loads(read(revisions_rel))
+        check_version(str(revisions.get("version", "")), old, revisions_rel, "version")
+        revisions["version"] = new
+        for entry_data in revisions.get("targets", {}).values():
+            entry_data["revision"] = 1
+        changes[revisions_rel] = json.dumps(revisions, indent=2) + "\n"
     return old, changes
 
 

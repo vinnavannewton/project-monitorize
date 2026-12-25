@@ -1,0 +1,40 @@
+{
+  "version": "0.42",
+  "targets": {
+    "arch": {
+      "revision": 2,
+      "native_scheme": "pkgrel",
+      "obs_coordination": "OBS appends .<B_CNT> to pkgrel (e.g. 0.42-1.1), sorting cleanly between 0.42-1 and 0.42-2."
+    },
+    "fedora-45": {
+      "revision": 1,
+      "native_scheme": "rpm-release",
+      "obs_coordination": "GitHub releases use <rev>.fc45; OBS uses <rev>.<CI_CNT>.<B_CNT>.fc45."
+    },
+    "fedora-44": {
+      "revision": 1,
+      "native_scheme": "rpm-release",
+      "obs_coordination": "GitHub releases use <rev>.fc44; OBS uses <rev>.<CI_CNT>.<B_CNT>.fc44."
+    },
+    "tumbleweed": {
+      "revision": 1,
+      "native_scheme": "obs-auto-release",
+      "obs_coordination": "Spec keeps Release: 0 for OBS <CI_CNT>.<B_CNT>; GitHub revisioned rebuilds encode -<rev> in artifact filename."
+    },
+    "debian-trixie": {
+      "revision": 1,
+      "native_scheme": "deb-revision",
+      "obs_coordination": "Debian changelog uses <version>-<rev> on rebuilds (0.42-2 > 0.42-1 > 0.42); OBS appends +obs<B_CNT>."
+    },
+    "ubuntu-24.04": {
+      "revision": 1,
+      "native_scheme": "deb-revision",
+      "obs_coordination": "Debian changelog uses <version>-<rev> on rebuilds (0.42-2 > 0.42-1 > 0.42); OBS appends +obs<B_CNT>."
+    },
+    "ubuntu-26.04": {
+      "revision": 1,
+      "native_scheme": "deb-revision",
+      "obs_coordination": "Debian changelog uses <version>-<rev> on rebuilds (0.42-2 > 0.42-1 > 0.42); OBS appends +obs<B_CNT>."
+    }
+  }
+}

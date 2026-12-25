@@ -45,9 +45,11 @@ override_dh_auto_build:
 		-DCMAKE_INSTALL_PREFIX=/usr \
 		-DBUILD_DOCS=OFF \
 		-DBUILD_TESTS=OFF \
-		-DBOOST_USE_STATIC=OFF \
+		-DBOOST_USE_STATIC=ON \
+		-DBUILD_SHARED_LIBS=OFF \
 		$(CUDA_CMAKE_ARGS) \
 		-DFETCHCONTENT_SOURCE_DIR_BOOST="$$PWD/.boost-prepared" \
+		-DFETCHCONTENT_FULLY_DISCONNECTED=ON \
 		-DFFMPEG_PREPARED_BINARIES="$$PWD/.ffmpeg-prepared" \
 		-DGLAD_SKIP_PIP_INSTALL=ON \
 		-DNPM=/usr/bin/npm \
@@ -121,6 +123,7 @@ override_dh_auto_test:
 	python3 -c 'from pathlib import Path; compile(Path("packaging/common/monitorize-system-setup").read_text(), "monitorize-system-setup", "exec")'
 	test -d sunshine-build/assets/web
 	test ! -e sunshine-build/usr/local
+	python3 packaging/common/check-elf-deps.py sunshine-build/sunshine monitorize-kde-virtual-output
 	./sunshine-build/sunshine --version
 	MONITORIZE_SUNSHINE_BIN="$$PWD/sunshine-build/sunshine" \
 	MONITORIZE_SUNSHINE_ASSETS_DIR="$$PWD/sunshine-build/assets" \

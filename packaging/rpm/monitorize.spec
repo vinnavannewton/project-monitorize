@@ -27,7 +27,9 @@ BuildRequires:  aria2
 BuildRequires:  libxml2_2.13
 %endif
 %endif
+BuildRequires:  binutils
 BuildRequires:  boost-devel >= 1.89.0
+BuildRequires:  boost-static >= 1.89.0
 BuildRequires:  cmake >= 3.26
 BuildRequires:  curl
 BuildRequires:  desktop-file-utils
@@ -192,7 +194,8 @@ cmake -B sunshine-build -S external/sunshine \
     -DCMAKE_INSTALL_PREFIX=%{_prefix} \
     -DBUILD_DOCS=OFF \
     -DBUILD_TESTS=OFF \
-    -DBOOST_USE_STATIC=OFF \
+    -DBOOST_USE_STATIC=ON \
+    -DBUILD_SHARED_LIBS=OFF \
     $cuda_args \
     -DFFMPEG_PREPARED_BINARIES="$PWD/.ffmpeg-prepared" \
     -DGLAD_SKIP_PIP_INSTALL=ON \
@@ -281,7 +284,9 @@ python3 -c 'from pathlib import Path; compile(Path("%{buildroot}%{_libexecdir}/m
 test -d %{buildroot}%{_datadir}/monitorize/sunshine/assets/web
 test ! -e %{buildroot}%{_bindir}/sunshine
 test ! -e %{buildroot}/usr/local
-! ldd %{buildroot}%{_bindir}/monitorize-kde-virtual-output | grep -q 'not found'
+python3 packaging/common/check-elf-deps.py \
+    %{buildroot}%{_libexecdir}/monitorize/sunshine \
+    %{buildroot}%{_bindir}/monitorize-kde-virtual-output
 %{buildroot}%{_libexecdir}/monitorize/sunshine --version
 MONITORIZE_SUNSHINE_BIN=%{buildroot}%{_libexecdir}/monitorize/sunshine \
 MONITORIZE_SUNSHINE_ASSETS_DIR=%{buildroot}%{_datadir}/monitorize/sunshine/assets \

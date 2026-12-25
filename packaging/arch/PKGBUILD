@@ -3,7 +3,7 @@ source "${BASH_SOURCE[0]%/*}/dependencies.sh"
 
 pkgname=monitorize
 pkgver=0.42
-pkgrel=1
+pkgrel=2
 pkgdesc='Sunshine-backed virtual displays for Moonlight clients'
 arch=('x86_64')
 url='https://github.com/vinnavannewton/project-monitorize'
@@ -91,7 +91,7 @@ build() {
         -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
         -DCMAKE_INSTALL_PREFIX=/usr \
         -DBUILD_DOCS=OFF -DBUILD_TESTS=OFF \
-        -DBOOST_USE_STATIC=OFF -DBUILD_SHARED_LIBS=OFF \
+        -DBOOST_USE_STATIC=ON -DBUILD_SHARED_LIBS=OFF \
         -DCUDA_FAIL_ON_MISSING="${cuda_required}" \
         "${cuda_args[@]}" \
         -DFETCHCONTENT_SOURCE_DIR_BOOST="${PWD}/.boost-prepared" \
@@ -131,10 +131,8 @@ check() {
     test -x monitorize-kde-virtual-output
     test -x sunshine-build/sunshine
     test -d sunshine-build/assets/web
-    helper_links="$(ldd monitorize-kde-virtual-output)" || return 1
-    sunshine_links="$(ldd sunshine-build/sunshine)" || return 1
-    [[ "${helper_links}" != *'not found'* ]] || return 1
-    [[ "${sunshine_links}" != *'not found'* ]] || return 1
+    python packaging/common/check-elf-deps.py \
+        sunshine-build/sunshine monitorize-kde-virtual-output
     sunshine-build/sunshine --version
 
     MONITORIZE_SUNSHINE_BIN="${PWD}/sunshine-build/sunshine" \

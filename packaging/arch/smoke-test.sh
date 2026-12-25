@@ -4,7 +4,7 @@ set -euo pipefail
 source /packaging/dependencies.sh
 
 # One full upgrade keeps the fresh Arch image and repository state in sync.
-pacman -Syu --noconfirm --needed desktop-file-utils libcap \
+pacman -Syu --noconfirm --needed binutils desktop-file-utils libcap \
     "${monitorize_runtime_deps[@]}"
 # The official Arch container excludes usr/share/doc/* via NoExtract. Remove
 # that exclusion in this disposable test so pacman -Qkk can verify the package.
@@ -44,6 +44,9 @@ helper_links="$(ldd /usr/bin/monitorize-kde-virtual-output)"
 sunshine_links="$(ldd /usr/libexec/monitorize/sunshine)"
 [[ "${helper_links}" != *'not found'* ]]
 [[ "${sunshine_links}" != *'not found'* ]]
+! readelf -d /usr/libexec/monitorize/sunshine | grep -q 'libboost_'
+! printf '%s\n' "${sunshine_links}" | grep -q 'libboost_'
+! pacman -Qi monitorize | grep -E '^Depends On' | grep -qw 'boost-libs'
 
 # CAP_SYS_ADMIN may be outside rootless Podman's bounding set. Clear it only in
 # this disposable container to run non-GPU import/version checks.

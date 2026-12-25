@@ -209,6 +209,9 @@ podman run "${run_options[@]}" \
         ffmpeg_url="$(rpmspec "${variant_args[@]}" --define "_topdir /work" -P /work/SPECS/monitorize.spec | awk '\''$1 == "Source1:" && !found { print $2; found = 1 } END { if (!found) exit 1 }'\'')"
         ffmpeg_sha="$(awk '\''$1 == "%global" && $2 == "sunshine_ffmpeg_sha256" { print $3; exit }'\'' /work/SPECS/monitorize.spec)"
         cache_source "${ffmpeg_url}" "${ffmpeg_sha}"
+        boost_url="$(rpmspec "${variant_args[@]}" --define "_topdir /work" -P /work/SPECS/monitorize.spec | awk '\''$1 == "Source5:" && !found { print $2; found = 1 } END { if (!found) exit 1 }'\'')"
+        boost_sha="$(awk '\''$1 == "%global" && $2 == "boost_sha256" { print $3; exit }'\'' /work/SPECS/monitorize.spec)"
+        cache_source "${boost_url}" "${boost_sha}"
         if [[ "${MONITORIZE_ENABLE_CUDA}" == 1 ]]; then
             libxml_url="$(rpmspec --define "_topdir /work" -P /work/SPECS/monitorize.spec | awk '\''$1 == "Source3:" && !found { print $2; found = 1 } END { if (!found) exit 1 }'\'')"
             libxml_sha="$(awk '\''$1 == "%global" && $2 == "cuda_libxml2_sha256" { print $3; exit }'\'' /work/SPECS/monitorize.spec)"
@@ -249,10 +252,13 @@ podman run --rm \
     bash -euxo pipefail -c '
         zypper --non-interactive --gpg-auto-import-keys refresh
         zypper --non-interactive modifyrepo --keep-packages --all
-        zypper --non-interactive install --allow-unsigned-rpm --no-recommends /tmp/monitorize.rpm desktop-file-utils
+        zypper --non-interactive install --allow-unsigned-rpm --no-recommends /tmp/monitorize.rpm binutils desktop-file-utils
         test ! -e /root/.config/monitorize
         rpm -V monitorize
         rpm -q --filecaps monitorize | grep -q "cap_sys_admin"
+        ! rpm -qR monitorize | grep -qi "libboost_"
+        ! readelf -d /usr/libexec/monitorize/sunshine | grep -q "libboost_"
+        ! ldd /usr/libexec/monitorize/sunshine | grep -qE "not found|libboost_"
         getent group monitorize-input
         test -x /usr/bin/monitorize
         test -x /usr/bin/monitorize-kde-virtual-output
