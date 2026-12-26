@@ -103,11 +103,17 @@ def sync_github_issues(results: list[dict], run_url: str, dry_run: bool = False)
                     check=False,
                 )
             else:
-                subprocess.run(
+                created = subprocess.run(
                     ["gh", "issue", "create", "--repo", repo, "--title", title,
-                     "--label", "packaging,compatibility", "--body", body],
+                     "--label", "bug", "--body", body],
                     check=False,
                 )
+                if created.returncode != 0:
+                    subprocess.run(
+                        ["gh", "issue", "create", "--repo", repo, "--title", title,
+                         "--body", body],
+                        check=False,
+                    )
         elif status == "passed" and not dry_run:
             existing = subprocess.run(
                 ["gh", "issue", "list", "--repo", repo, "--state", "open",

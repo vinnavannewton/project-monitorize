@@ -3,10 +3,47 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import stat
 import subprocess
 import time
+
+_ARCH_IDS = frozenset({'arch', 'cachyos', 'endeavouros', 'manjaro', 'garuda', 'omarchy'})
+_FEDORA_IDS = frozenset({'fedora', 'rhel', 'centos', 'rocky', 'almalinux', 'nobara', 'bazzite'})
+_SUSE_IDS = frozenset({'opensuse', 'opensuse-tumbleweed', 'opensuse-leap', 'opensuse-slowroll', 'sles', 'suse'})
+_DEBIAN_IDS = frozenset({'debian', 'ubuntu', 'linuxmint', 'pop', 'neon', 'elementary', 'zorin'})
+_CACHYOS_SUBFLAVORS = {
+    '': 'linux-cachyos-headers',
+    'lto': 'linux-cachyos-lto-headers',
+    'gcc': 'linux-cachyos-gcc-headers',
+    'rt-bore': 'linux-cachyos-rt-bore-headers',
+    'rt-bore-lto': 'linux-cachyos-rt-bore-lto-headers',
+    'hardened': 'linux-cachyos-hardened-headers',
+    'hardened-lto': 'linux-cachyos-hardened-lto-headers',
+    'deckify': 'linux-cachyos-deckify-headers',
+    'deckify-lto': 'linux-cachyos-deckify-lto-headers',
+    'server': 'linux-cachyos-server-headers',
+    'server-lto': 'linux-cachyos-server-lto-headers',
+    'eevdf': 'linux-cachyos-eevdf-headers',
+    'eevdf-lto': 'linux-cachyos-eevdf-lto-headers',
+    'bore': 'linux-cachyos-bore-headers',
+    'bore-lto': 'linux-cachyos-bore-lto-headers',
+    'bmq': 'linux-cachyos-bmq-headers',
+    'bmq-lto': 'linux-cachyos-bmq-lto-headers',
+    'lts': 'linux-cachyos-lts-headers',
+    'lts-lto': 'linux-cachyos-lts-lto-headers',
+    'rc': 'linux-cachyos-rc-headers',
+    'rc-lto': 'linux-cachyos-rc-lto-headers',
+}
+_ARCH_STOCK_RE = re.compile(r'-arch[0-9]+-[0-9]+$', re.IGNORECASE)
+_CACHYOS_RE = re.compile(r'-cachyos(?:-(?P<subflavor>[a-z0-9-]+))?$', re.IGNORECASE)
+_DEBIAN_STOCK_RE = re.compile(
+    r'(?:-(?:generic|lowlatency|hwe-[0-9.]+|aws|azure|gcp|oem(?:-[0-9.]+)?'
+    r'|amd64|arm64|cloud-amd64|cloud-arm64|rt-amd64|rt-arm64|686(?:-pae)?))$',
+    re.IGNORECASE,
+)
+_FEDORA_STOCK_RE = re.compile(r'\.(?:fc|el)[0-9]+(?:\.|$)', re.IGNORECASE)
 
 SOURCE_RECORD = Path('/usr/lib/monitorize-vkms/source-checkout')
 VERSION = Path('/usr/lib/monitorize-vkms/VERSION')
@@ -52,7 +89,14 @@ def _flatpak_host_verify():
             "    installed = mod.returncode == 0\n"
             "version = version_path.read_text().strip() if version_path.is_file() else ''\n"
             "reboot = reboot_path.read_text() if reboot_path.is_file() else ''\n"
-            "print(json.dumps({'installed': installed, 'executable': exe or '', 'version': version, 'reboot': reboot, 'host_activation': host_act.is_file()}))\n"
+            "kver = os.uname().release\n"
+            "bdir = Path('/lib/modules') / kver / 'build'\n"
+            "if not bdir.exists() and (Path('/usr/lib/modules') / kver / 'build').exists():\n"
+            "    bdir = Path('/usr/lib/modules') / kver / 'build'\n"
+            "mk_ok = (bdir / 'Makefile').is_file()\n"
+            "gen_ok = (bdir / 'include/generated/utsrelease.h').is_file() or (bdir / 'include/config/auto.conf').is_file()\n"
+            "os_rel = Path('/etc/os-release').read_text(encoding='utf-8', errors='replace') if Path('/etc/os-release').is_file() else ''\n"
+            "print(json.dumps({'installed': installed, 'executable': exe or '', 'version': version, 'reboot': reboot, 'host_activation': host_act.is_file(), 'kernel': kver, 'makefile_present': mk_ok, 'headers_present': mk_ok and gen_ok, 'os_release': os_rel}))\n"
         )
         probe = subprocess.run(
             [*prefix, 'python3', '-I', '-c', probe_script],
@@ -120,6 +164,20 @@ def _flatpak_host_verify():
                        for record in value.get('kernel_builds', []) if isinstance(record, dict))
         value['details'] = '\n'.join(item for item in details if item)
         value['unprepared_kernel_warning'] = _unprepared_kernel_warning(value.get('kernel_builds'))
+        header_info = value.get('kernel_headers')
+        if not isinstance(header_info, dict):
+            header_info = _build_kernel_headers_info(
+                str(meta.get('kernel') or os.uname().release),
+                makefile_present=bool(meta.get('makefile_present')),
+                headers_present=bool(meta.get('headers_present')),
+                os_release_text=str(meta.get('os_release') or ''),
+                version=value.get('version', ''),
+            )
+            value['kernel_headers'] = header_info
+        value['missing_headers_notice'] = _missing_headers_notice(value, header_info)
+        value['secure_boot_notice'] = _secure_boot_notice(
+            value, running_kernel=str(meta.get('kernel') or os.uname().release)
+        )
         return value
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         return dict(installed=installed, state='could_not_verify', message='Could not verify installation',
@@ -129,6 +187,186 @@ def _flatpak_host_verify():
 def _version_sort_key(name):
     parts = re.split(r'([0-9]+)', str(name))
     return tuple((1, int(part)) if part.isdigit() else (0, part) for part in parts if part)
+
+
+def _parse_distro_family(os_release_text):
+    values = {}
+    for raw_line in (os_release_text or '').splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith('#') or '=' not in line:
+            continue
+        key, value = line.split('=', 1)
+        values[key.strip()] = value.strip().strip('"').strip("'").lower()
+    distro_id = values.get('ID', '')
+    id_like = set(values.get('ID_LIKE', '').split())
+    tokens = ({distro_id} if distro_id else set()) | id_like
+    if distro_id in _ARCH_IDS or tokens & _ARCH_IDS:
+        return 'arch'
+    if distro_id in _FEDORA_IDS or tokens & _FEDORA_IDS:
+        return 'fedora'
+    if distro_id.startswith('opensuse') or distro_id in _SUSE_IDS or any(
+        token.startswith('opensuse') or token in _SUSE_IDS for token in tokens
+    ):
+        return 'suse'
+    if distro_id in _DEBIAN_IDS or tokens & _DEBIAN_IDS:
+        return 'debian'
+    return 'unknown'
+
+
+def _classify_kernel_flavor(kernel, distro_family):
+    lower = kernel.lower()
+    cachyos_match = _CACHYOS_RE.search(lower)
+    if cachyos_match:
+        subflavor = cachyos_match.group('subflavor') or ''
+        pkg = _CACHYOS_SUBFLAVORS.get(subflavor)
+        if pkg:
+            return ('cachyos', True, pkg, f'sudo pacman -S --needed {pkg}')
+        return ('custom', False, '', '')
+    if lower.endswith('-zen') and distro_family in ('arch', 'unknown'):
+        return ('zen', True, 'linux-zen-headers', 'sudo pacman -S --needed linux-zen-headers')
+    if lower.endswith('-hardened') and distro_family in ('arch', 'unknown'):
+        return ('hardened', True, 'linux-hardened-headers', 'sudo pacman -S --needed linux-hardened-headers')
+    if lower.endswith('-rt-lts') and distro_family == 'arch':
+        return ('rt-lts', True, 'linux-rt-lts-headers', 'sudo pacman -S --needed linux-rt-lts-headers')
+    if lower.endswith('-rt') and distro_family == 'arch':
+        return ('rt', True, 'linux-rt-headers', 'sudo pacman -S --needed linux-rt-headers')
+    if lower.endswith('-lts') and distro_family in ('arch', 'unknown'):
+        return ('lts', True, 'linux-lts-headers', 'sudo pacman -S --needed linux-lts-headers')
+    if _ARCH_STOCK_RE.search(lower) and distro_family in ('arch', 'unknown'):
+        return ('arch', True, 'linux-headers', 'sudo pacman -S --needed linux-headers')
+    if _FEDORA_STOCK_RE.search(kernel) and distro_family in ('fedora', 'unknown'):
+        pkg = f'kernel-devel-{kernel}'
+        return ('fedora', True, pkg, f'sudo dnf install {shlex.quote(pkg)}')
+    if distro_family == 'suse':
+        for suffix in ('default', 'longterm', 'vanilla'):
+            if lower.endswith(f'-{suffix}'):
+                pkg = f'kernel-{suffix}-devel'
+                return (f'suse-{suffix}', True, pkg, f'sudo zypper install {pkg}')
+    if distro_family == 'debian' and _DEBIAN_STOCK_RE.search(kernel):
+        pkg = f'linux-headers-{kernel}'
+        flavor = 'ubuntu' if any(tok in lower for tok in ('-generic', '-lowlatency', '-hwe-', '-oem')) else 'debian'
+        return (flavor, True, pkg, f'sudo apt install {shlex.quote(pkg)}')
+    if distro_family == 'unknown' and ('+deb' in lower or lower.endswith('-generic')):
+        pkg = f'linux-headers-{kernel}'
+        flavor = 'debian' if '+deb' in lower else 'ubuntu'
+        return (flavor, True, pkg, f'sudo apt install {shlex.quote(pkg)}')
+    return ('custom', False, '', '')
+
+
+def _build_kernel_headers_info(kernel, *, makefile_present, headers_present, os_release_text='', version=''):
+    status = 'ready' if headers_present else ('incomplete' if makefile_present else 'missing')
+    distro_family = _parse_distro_family(os_release_text)
+    flavor, recognized, header_package, install_command = _classify_kernel_flavor(kernel, distro_family)
+    headers_path = f'/lib/modules/{kernel}/build/Makefile'
+    rebuild_command = 'sudo monitorize-vkms rebuild'
+    dkms_rebuild = (
+        f'sudo dkms install -m monitorize-vkms -v {shlex.quote(version)} -k {shlex.quote(kernel)}'
+        if version else f'sudo dkms install -m monitorize-vkms -k {shlex.quote(kernel)}'
+    )
+    if headers_present:
+        message = f'Kernel headers found for {kernel} ({headers_path}).'
+    elif recognized:
+        reason = 'incomplete' if status == 'incomplete' else 'not found'
+        message = (
+            f'Kernel headers for {kernel} were {reason} ({headers_path}). '
+            f'Install matching headers with: {install_command} '
+            f'— then rebuild with: {rebuild_command} (or {dkms_rebuild}) and reboot.'
+        )
+    else:
+        reason = 'incomplete' if status == 'incomplete' else 'not found'
+        message = (
+            f'No matching kernel headers were found for custom kernel {kernel} '
+            f'({headers_path} is {reason}). '
+            f'Install matching headers for your custom kernel, then run DKMS rebuild: '
+            f'{rebuild_command} (or {dkms_rebuild}) and reboot.'
+        )
+    return dict(
+        kernel=kernel,
+        headers_path=headers_path,
+        makefile_present=makefile_present,
+        headers_present=headers_present,
+        status=status,
+        distro_family=distro_family,
+        flavor=flavor,
+        recognized=recognized,
+        custom_kernel=not recognized,
+        header_package=header_package,
+        install_command=install_command,
+        rebuild_command=rebuild_command,
+        dkms_rebuild_command=dkms_rebuild,
+        message=message,
+    )
+
+
+def detect_running_kernel_headers(kernel=None, *, root=Path('/'), version=''):
+    """Inspect /lib/modules/<kernel>/build/Makefile for running-kernel header readiness."""
+    target_kernel = kernel or os.uname().release
+    root_path = Path(root)
+    build_dir = root_path / 'lib/modules' / target_kernel / 'build'
+    if not build_dir.exists() and (root_path / 'usr/lib/modules' / target_kernel / 'build').exists():
+        build_dir = root_path / 'usr/lib/modules' / target_kernel / 'build'
+    makefile_present = (build_dir / 'Makefile').is_file()
+    generated_ready = (
+        (build_dir / 'include/generated/utsrelease.h').is_file()
+        or (build_dir / 'include/config/auto.conf').is_file()
+    )
+    os_release_path = root_path / 'etc/os-release'
+    try:
+        os_release_text = os_release_path.read_text(encoding='utf-8', errors='replace') if os_release_path.is_file() else ''
+    except OSError:
+        os_release_text = ''
+    return _build_kernel_headers_info(
+        target_kernel,
+        makefile_present=makefile_present,
+        headers_present=makefile_present and generated_ready,
+        os_release_text=os_release_text,
+        version=version,
+    )
+
+
+def _missing_headers_notice(value, header_info, running_kernel=None):
+    """Return actionable missing-header guidance when running kernel lacks VKMS and headers."""
+    explicit = str(value.get('header_warning') or '').strip()
+    if explicit:
+        return explicit
+    running = running_kernel or (header_info.get('kernel') if isinstance(header_info, dict) else None) or os.uname().release
+    checks = value.get('checks', [])
+    module_check_failed = any(
+        isinstance(c, dict)
+        and c.get('name') in ('Module installed for running kernel', 'Running kernel supported')
+        and c.get('status') != 'PASS'
+        for c in checks
+    )
+    running_waiting_headers = any(
+        isinstance(r, dict)
+        and str(r.get('kernel') or '').strip() == running
+        and str(r.get('state') or '').strip() == 'waiting_headers'
+        for r in (value.get('kernel_builds') or [])
+    )
+    if (module_check_failed or running_waiting_headers) and isinstance(header_info, dict) and not header_info.get('headers_present'):
+        return str(header_info.get('message') or '')
+    return ''
+
+
+def _secure_boot_notice(value, running_kernel=None):
+    """Surface actionable Secure Boot MOK enrollment notices for the running kernel."""
+    if value.get('state') == 'working':
+        return ''
+    running = running_kernel or (
+        value.get('kernel_headers', {}).get('kernel')
+        if isinstance(value.get('kernel_headers'), dict) else None
+    ) or os.uname().release
+    for record in (value.get('kernel_builds') or []):
+        if not isinstance(record, dict):
+            continue
+        if str(record.get('kernel') or '').strip() != running:
+            continue
+        if str(record.get('state') or '').strip() != 'needs_attention':
+            continue
+        detail = str(record.get('detail') or '').strip()
+        if detail and ('Secure Boot' in detail or 'mokutil' in detail or 'enroll' in detail.lower()):
+            return detail
+    return ''
 
 
 def _unprepared_kernel_warning(kernel_builds, running_kernel=None):
@@ -148,15 +386,32 @@ def _unprepared_kernel_warning(kernel_builds, running_kernel=None):
         if _version_sort_key(kernel) > running_key and state in (
             'queued', 'building', 'waiting_headers', 'build_failed', 'needs_attention'
         ):
-            unprepared.append((_version_sort_key(kernel), kernel, state))
+            unprepared.append((_version_sort_key(kernel), kernel, state, record))
     if not unprepared:
         return ''
     unprepared.sort(reverse=True)
-    _, kernel, state = unprepared[0]
+    _, kernel, state, record = unprepared[0]
     if state in ('queued', 'building'):
         return (
             f'Monitorize VKMS is still preparing for newly installed kernel {kernel} ({state}) — '
             'wait before rebooting so remote login and VKMS displays stay available.'
+        )
+    if state == 'waiting_headers':
+        install_cmd = str(record.get('install_command') or '').strip()
+        if install_cmd:
+            return (
+                f'Monitorize VKMS is not ready for newly installed kernel {kernel} ({state}) — '
+                f'install matching headers with: {install_cmd}'
+            )
+        if record.get('custom_kernel'):
+            return (
+                f'Monitorize VKMS is not ready for newly installed custom kernel {kernel} ({state}) — '
+                'install matching headers for your custom kernel and run DKMS rebuild before rebooting.'
+            )
+    detail = str(record.get('detail') or '').strip()
+    if state == 'needs_attention' and ('Secure Boot' in detail or 'mokutil' in detail or 'enroll' in detail.lower()):
+        return (
+            f'Monitorize VKMS is not ready for newly installed kernel {kernel} ({state}) — {detail}'
         )
     return (
         f'Monitorize VKMS is not ready for newly installed kernel {kernel} ({state}) — '
@@ -244,6 +499,12 @@ def verify():
                        for record in value.get('kernel_builds', []) if isinstance(record, dict))
         value['details'] = '\n'.join(item for item in details if item)
         value['unprepared_kernel_warning'] = _unprepared_kernel_warning(value.get('kernel_builds'))
+        header_info = value.get('kernel_headers')
+        if not isinstance(header_info, dict):
+            header_info = detect_running_kernel_headers(version=value.get('version', ''))
+            value['kernel_headers'] = header_info
+        value['missing_headers_notice'] = _missing_headers_notice(value, header_info)
+        value['secure_boot_notice'] = _secure_boot_notice(value)
         return value
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         return dict(installed=installed, state='could_not_verify', message='Could not verify installation',

@@ -50,6 +50,22 @@ SectionCard {
             text: card.status.unprepared_kernel_warning || ""
             color: theme.warningText
         }
+        SelectableMessage {
+            objectName: "vkmsHeaderNotice"
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            visible: !card.status.busy && (card.status.missing_headers_notice || "").length > 0
+            text: card.status.missing_headers_notice || ""
+            color: theme.warningText
+        }
+        SelectableMessage {
+            objectName: "vkmsSecureBootNotice"
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            visible: !card.status.busy && (card.status.secure_boot_notice || "").length > 0
+            text: card.status.secure_boot_notice || ""
+            color: theme.warningText
+        }
         Flow {
             spacing: 8
             visible: card.status.installed === true

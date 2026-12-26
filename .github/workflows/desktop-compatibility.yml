@@ -117,19 +117,19 @@ jobs:
 
           if [[ -z "${RELEASE_TAG}" ]]; then
             python3 - <<'PYTHON'
-            import json, os
-            from pathlib import Path
-            Path("compat-out/result.json").write_text(json.dumps({
-                "target": os.environ["TARGET"],
-                "package_manager": os.environ["PM"],
-                "asset": "-",
-                "release_tag": "-",
-                "status": "unavailable",
-                "failure_kind": "artifact_unavailable",
-                "failed_step": "resolve-release",
-                "diagnostic": "No published monitorize-v* GitHub Release found.",
-            }, indent=2) + "\n")
-            PYTHON
+          import json, os
+          from pathlib import Path
+          Path("compat-out/result.json").write_text(json.dumps({
+              "target": os.environ["TARGET"],
+              "package_manager": os.environ["PM"],
+              "asset": "-",
+              "release_tag": "-",
+              "status": "unavailable",
+              "failure_kind": "artifact_unavailable",
+              "failed_step": "resolve-release",
+              "diagnostic": "No published monitorize-v* GitHub Release found.",
+          }, indent=2) + "\n")
+          PYTHON
             exit 0
           fi
 
@@ -163,55 +163,56 @@ jobs:
 
           if [[ -z "${asset_name}" ]]; then
             python3 - <<'PYTHON'
-            import json, os
-            from pathlib import Path
-            Path("compat-out/result.json").write_text(json.dumps({
-                "target": os.environ["TARGET"],
-                "package_manager": os.environ["PM"],
-                "asset": "-",
-                "release_tag": os.environ["RELEASE_TAG"],
-                "status": "unavailable",
-                "failure_kind": "artifact_unavailable",
-                "failed_step": "download-asset",
-                "diagnostic": f"No published package asset for target '{os.environ['ASSET_TARGET']}' in {os.environ['RELEASE_TAG']}.",
-            }, indent=2) + "\n")
-            PYTHON
+          import json, os
+          from pathlib import Path
+          Path("compat-out/result.json").write_text(json.dumps({
+              "target": os.environ["TARGET"],
+              "package_manager": os.environ["PM"],
+              "asset": "-",
+              "release_tag": os.environ["RELEASE_TAG"],
+              "status": "unavailable",
+              "failure_kind": "artifact_unavailable",
+              "failed_step": "download-asset",
+              "diagnostic": f"No published package asset for target '{os.environ['ASSET_TARGET']}' in {os.environ['RELEASE_TAG']}.",
+          }, indent=2) + "\n")
+          PYTHON
             exit 0
           fi
 
+          export COMPAT_ASSET_NAME="${asset_name}"
           if ! gh release download "${RELEASE_TAG}" --repo "${GH_REPO}" --pattern "${asset_name}" --output "compat-out/${asset_name}"; then
             python3 - <<'PYTHON'
-            import json, os
-            from pathlib import Path
-            Path("compat-out/result.json").write_text(json.dumps({
-                "target": os.environ["TARGET"],
-                "package_manager": os.environ["PM"],
-                "asset": os.environ.get("asset_name", "-"),
-                "release_tag": os.environ["RELEASE_TAG"],
-                "status": "failed",
-                "failure_kind": "infrastructure_failure",
-                "failed_step": "download-asset",
-                "diagnostic": "gh release download failed (transient network/API issue).",
-            }, indent=2) + "\n")
-            PYTHON
+          import json, os
+          from pathlib import Path
+          Path("compat-out/result.json").write_text(json.dumps({
+              "target": os.environ["TARGET"],
+              "package_manager": os.environ["PM"],
+              "asset": os.environ.get("COMPAT_ASSET_NAME", "-"),
+              "release_tag": os.environ["RELEASE_TAG"],
+              "status": "failed",
+              "failure_kind": "infrastructure_failure",
+              "failed_step": "download-asset",
+              "diagnostic": "gh release download failed (transient network/API issue).",
+          }, indent=2) + "\n")
+          PYTHON
             exit 0
           fi
 
           if ! podman pull "${IMAGE}" 2>&1 | tee compat-out/pull.log; then
             python3 - <<'PYTHON'
-            import json, os
-            from pathlib import Path
-            Path("compat-out/result.json").write_text(json.dumps({
-                "target": os.environ["TARGET"],
-                "package_manager": os.environ["PM"],
-                "asset": os.environ.get("asset_name", "-"),
-                "release_tag": os.environ["RELEASE_TAG"],
-                "status": "failed",
-                "failure_kind": "infrastructure_failure",
-                "failed_step": "pull-image",
-                "diagnostic": f"Could not pull container image {os.environ['IMAGE']}.",
-            }, indent=2) + "\n")
-            PYTHON
+          import json, os
+          from pathlib import Path
+          Path("compat-out/result.json").write_text(json.dumps({
+              "target": os.environ["TARGET"],
+              "package_manager": os.environ["PM"],
+              "asset": os.environ.get("COMPAT_ASSET_NAME", "-"),
+              "release_tag": os.environ["RELEASE_TAG"],
+              "status": "failed",
+              "failure_kind": "infrastructure_failure",
+              "failed_step": "pull-image",
+              "diagnostic": f"Could not pull container image {os.environ['IMAGE']}.",
+          }, indent=2) + "\n")
+          PYTHON
             exit 0
           fi
 

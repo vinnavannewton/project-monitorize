@@ -94,6 +94,26 @@ with tempfile.TemporaryDirectory() as directory:
     backend.status={**backend.status,'unprepared_kernel_warning':''}
     backend.changed.emit();settle()
     assert not kernel_warning.property('visible')
+    header_notice=card.findChild(QObject,'vkmsHeaderNotice')
+    assert header_notice is not None
+    assert not header_notice.property('visible')
+    backend.status={**backend.status,'missing_headers_notice':'No matching kernel headers were found for custom kernel 7.3.10-custom.'}
+    backend.changed.emit();settle()
+    assert header_notice.property('visible')
+    assert '7.3.10-custom' in header_notice.property('text')
+    backend.status={**backend.status,'missing_headers_notice':''}
+    backend.changed.emit();settle()
+    assert not header_notice.property('visible')
+    sb_notice=card.findChild(QObject,'vkmsSecureBootNotice')
+    assert sb_notice is not None
+    assert not sb_notice.property('visible')
+    backend.status={**backend.status,'secure_boot_notice':'Secure Boot: Run "sudo mokutil --import /var/lib/dkms/mok.pub".'}
+    backend.changed.emit();settle()
+    assert sb_notice.property('visible')
+    assert 'mokutil --import' in sb_notice.property('text')
+    backend.status={**backend.status,'secure_boot_notice':''}
+    backend.changed.emit();settle()
+    assert not sb_notice.property('visible')
     details=card.findChild(QObject,'vkmsDetailsButton')
     log=card.findChild(QObject,'vkmsLogText')
     assert not log.property('visible')

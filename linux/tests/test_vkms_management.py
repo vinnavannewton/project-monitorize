@@ -180,6 +180,99 @@ class VkmsManagementTests(unittest.TestCase):
         self.assertIn('not ready', failed_warning)
         self.assertIn('build_failed', failed_warning)
 
+    def test_running_kernel_header_detection_covers_present_recognized_and_custom(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'etc').mkdir()
+            (root / 'etc/os-release').write_text('ID=cachyos\nID_LIKE=arch\n')
+            missing_cachyos = m.detect_running_kernel_headers('6.14.2-2-cachyos', root=root, version='1.6')
+            self.assertFalse(missing_cachyos['headers_present'])
+            self.assertTrue(missing_cachyos['recognized'])
+            self.assertEqual(missing_cachyos['install_command'], 'sudo pacman -S --needed linux-cachyos-headers')
+            self.assertIn('sudo pacman -S --needed linux-cachyos-headers', missing_cachyos['message'])
+
+            missing_cachyos_lto = m.detect_running_kernel_headers('6.14.2-2-cachyos-bore-lto', root=root, version='1.6')
+            self.assertTrue(missing_cachyos_lto['recognized'])
+            self.assertEqual(missing_cachyos_lto['install_command'], 'sudo pacman -S --needed linux-cachyos-bore-lto-headers')
+
+            for custom_k in ('7.3.10-custom-local', '7.3.10-arch-custom', '6.14.2-2-cachyos-mycustom'):
+                missing_custom = m.detect_running_kernel_headers(custom_k, root=root, version='1.6')
+                self.assertFalse(missing_custom['headers_present'])
+                self.assertTrue(missing_custom['custom_kernel'])
+                self.assertEqual(missing_custom['install_command'], '')
+                self.assertIn(custom_k, missing_custom['message'])
+                self.assertIn('custom kernel', missing_custom['message'].lower())
+
+            build = root / 'lib/modules/7.3.10-custom-local/build'
+            (build / 'include/generated').mkdir(parents=True)
+            (build / 'Makefile').write_text('VERSION = 7\n')
+            (build / 'include/generated/utsrelease.h').write_text('#define UTS_RELEASE "7.3.10-custom-local"\n')
+            present_custom = m.detect_running_kernel_headers('7.3.10-custom-local', root=root, version='1.6')
+            self.assertTrue(present_custom['headers_present'])
+            self.assertEqual(present_custom['status'], 'ready')
+
+    def test_verify_surfaces_missing_headers_notice_for_running_kernel_and_secure_boot_mok(self):
+        missing_info = m._build_kernel_headers_info(
+            '7.3.10-custom-local',
+            makefile_present=False,
+            headers_present=False,
+            os_release_text='ID=arch\n',
+            version='1.6',
+        )
+        value = dict(
+            schema_version=1,
+            state='needs_attention',
+            installed=True,
+            checks=[{'name': 'Module installed for running kernel', 'status': 'FAIL', 'detail': ''}],
+            kernel_builds=[
+                {'kernel': '7.3.10-custom-local', 'state': 'waiting_headers', 'detail': missing_info['message']},
+                {
+                    'kernel': '999.0.1-1.fc45.x86_64',
+                    'state': 'needs_attention',
+                    'detail': 'Certificate enrollment check failed (exit 0): /var/lib/dkms/mok.pub is not enrolled',
+                },
+            ],
+        )
+        with patch.object(m.shutil, 'which', return_value='/usr/bin/monitorize-vkms'), \
+             patch.object(m.subprocess, 'run', return_value=self.completed(value=value)), \
+             patch.object(m, 'detect_running_kernel_headers', return_value=missing_info), \
+             patch.object(m, 'VERSION', Mock(is_file=Mock(return_value=True), read_text=Mock(return_value='1.6\n'))), \
+             patch.object(m, 'REBOOT_RECORD', Mock(is_file=Mock(return_value=False))):
+            result = m.verify()
+        self.assertIn('7.3.10-custom-local', result['missing_headers_notice'])
+        self.assertIn('custom kernel', result['missing_headers_notice'].lower())
+        self.assertIn('not enrolled', result['unprepared_kernel_warning'])
+
+        # Running-kernel Secure Boot MOK failure surfaces directly in secure_boot_notice.
+        present_info = m._build_kernel_headers_info(
+            '7.3.10-arch1-1',
+            makefile_present=True,
+            headers_present=True,
+            os_release_text='ID=arch\n',
+            version='1.6',
+        )
+        sb_value = dict(
+            schema_version=1,
+            state='needs_attention',
+            installed=True,
+            checks=[{'name': 'Module installed for running kernel', 'status': 'FAIL', 'detail': ''}],
+            kernel_headers=present_info,
+            kernel_builds=[
+                {
+                    'kernel': '7.3.10-arch1-1',
+                    'state': 'needs_attention',
+                    'detail': 'Secure Boot: /var/lib/dkms/mok.pub is not enrolled. Run "sudo mokutil --import /var/lib/dkms/mok.pub".',
+                },
+            ],
+        )
+        with patch.object(m.shutil, 'which', return_value='/usr/bin/monitorize-vkms'), \
+             patch.object(m.subprocess, 'run', return_value=self.completed(value=sb_value)), \
+             patch.object(m, 'VERSION', Mock(is_file=Mock(return_value=True), read_text=Mock(return_value='1.6\n'))), \
+             patch.object(m, 'REBOOT_RECORD', Mock(is_file=Mock(return_value=False))):
+            sb_result = m.verify()
+        self.assertEqual(sb_result['missing_headers_notice'], '')
+        self.assertIn('sudo mokutil --import /var/lib/dkms/mok.pub', sb_result['secure_boot_notice'])
+
 
 class UpdateVersionsTest(unittest.TestCase):
     def test_desktop_release_ignores_android_drafts_and_prereleases(self):
