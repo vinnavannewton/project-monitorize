@@ -73,6 +73,11 @@ if [[ -n "${PROMOTE_TO}" ]]; then
     exit 0
 fi
 
+if [[ "${SELECTED_TARGET}" != "all" ]]; then
+    echo "Error: OBS uploads require --target all because the unified OBS package holds Arch, RPM, and DEB recipes together (partial uploads would delete other distros' recipes). Use --dry-run or prepare.sh --target for single-target local checks." >&2
+    exit 2
+fi
+
 work_dir="$(mktemp -d)"
 trap 'rm -rf "${work_dir}"' EXIT
 

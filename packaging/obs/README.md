@@ -41,14 +41,13 @@ Users who specifically need CUDA-accelerated VRAM colorspace conversion or X11 N
 
 ## Offline & Reproducible Builds
 
-OBS build workers run offline. [`prepare.sh`](prepare.sh) reuses Monitorize's canonical packaging recipes (`packaging/arch/PKGBUILD`, `packaging/rpm/monitorize.spec`, `packaging/tumbleweed/monitorize.spec`, `packaging/deb/*/debian/`) and stages:
+OBS build workers run offline. [`prepare.sh`](prepare.sh) reuses Monitorize's canonical packaging recipes (`packaging/arch/PKGBUILD`, `packaging/rpm/monitorize.spec`, `packaging/tumbleweed/monitorize.spec`, `packaging/deb/*/debian/`) and stages a single unified multi-distro source set:
 
-1. Deterministic `monitorize-<version>.tar.gz` (with recursive `external/sunshine` submodules).
-2. SHA256-verified `Linux-x86_64-ffmpeg.tar.gz` and `boost-<version>-cmake.tar.xz` (when `--fetch-sources` is passed).
-3. Adapted `PKGBUILD`, RPM `.spec` files, and Debian `.dsc` + `.debian.tar.xz` archives.
-4. `_constraints` (6 GiB RAM, 12 GiB disk) and `obs-manifest.json` provenance metadata.
-
-> **Note on Sunshine Web UI (`npm`):** For completely offline OBS worker builds, Sunshine's Vite web UI requires either a pre-vendored npm cache tarball or pre-built `assets/web` bundle staged alongside the source tarball (or `obs-service-node_modules`). Verify that your OBS project storage quota accommodates the FFmpeg + Boost + web assets (~150–250 MiB total, well within standard public OBS limits).
+1. Deterministic `monitorize_<version>.orig.tar.gz` (with recursive `external/sunshine` submodules).
+2. Deterministic `monitorize_<version>.orig-webui.tar.gz` containing the prebuilt static Sunshine Vite web UI (`assets/web`), applied via [`sunshine-prebuilt-webui.patch`](sunshine-prebuilt-webui.patch) so offline OBS workers never invoke `npm` or require Node 22 on Ubuntu 24.04.
+3. SHA256-verified `monitorize_<version>.orig-ffmpeg.tar.gz` and `monitorize_<version>.orig-boost.tar.xz` (when `--fetch-sources` is passed; local cached copies are reused when checksums match).
+4. Static-dependency `PKGBUILD` (`Arch_Extra`), unified `monitorize.spec` (`Fedora_44`, `Fedora_45`, `openSUSE_Tumbleweed`), and unified `3.0 (quilt)` `monitorize.dsc` + `monitorize_<version>-1.debian.tar.xz` (`xUbuntu_24.04`, `xUbuntu_26.04`, `Debian_13`).
+5. `_constraints` (6 GiB RAM, 12 GiB disk) and `obs-manifest.json` provenance metadata.
 
 ## Staging-to-Stable Publication & Version Coordination
 

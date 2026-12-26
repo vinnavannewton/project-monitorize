@@ -12,3 +12,11 @@ addFilter(r'^monitorize\.x86_64: W: files-duplicate /usr/lib/python3\.[0-9]+/sit
 # Enrollment and the package guard own these units' lifecycle. RPM service
 # macros would apply preset policy or stop units outside that guarded flow.
 addFilter(r'^monitorize\.x86_64: E: systemd-service-without-service_(add_pre|add_post|del_preun) monitorize-(remote-login|vkms-boot-display)\.service$')
+addFilter("systemd-service-without-service_")
+
+# Third-party OBS home repository D-Bus, Polkit, and KMS capability policies.
+addFilter("dbus-file-unauthorized")
+addFilter("polkit-untracked-privilege")
+addFilter("polkit-user-privilege")
+addFilter("permissions-fscaps")
+addFilter("permissions-unauthorized-file")

@@ -5,6 +5,13 @@ include packaging/deb/$(MONITORIZE_DEB_TARGET)/sunshine.mk
 export DH_VERBOSE = 1
 export PYBUILD_NAME = monitorize
 export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+MONITORIZE_BUILD_JOBS ?= $(shell nproc)
+
+ifneq ($(SUNSHINE_PREBUILT_WEB_UI),)
+WEBUI_CMAKE_ARGS = -DSUNSHINE_PREBUILT_WEB_UI=$(SUNSHINE_PREBUILT_WEB_UI)
+else
+WEBUI_CMAKE_ARGS = -DNPM=/usr/bin/npm
+endif
 
 ifeq ($(MONITORIZE_ENABLE_CUDA),0)
 SUNSHINE_CC = /usr/bin/gcc
@@ -27,6 +34,9 @@ override_dh_auto_build:
 	python3 packaging/common/check-client-display-protocol.py external/sunshine
 	dh_auto_build
 	patch --batch --forward -d external/sunshine -p1 < packaging/sunshine-strict-selection.patch
+	if [ -f debian/sunshine-prebuilt-webui.patch ]; then \
+		patch --batch --forward -d external/sunshine -p1 < debian/sunshine-prebuilt-webui.patch; \
+	fi
 	CC=$(SUNSHINE_CC) \
 	RPM_OPT_FLAGS="$$(dpkg-buildflags --get CFLAGS)" \
 	RPM_LD_FLAGS="$$(dpkg-buildflags --get LDFLAGS)" \
@@ -52,7 +62,7 @@ override_dh_auto_build:
 		-DFETCHCONTENT_FULLY_DISCONNECTED=ON \
 		-DFFMPEG_PREPARED_BINARIES="$$PWD/.ffmpeg-prepared" \
 		-DGLAD_SKIP_PIP_INSTALL=ON \
-		-DNPM=/usr/bin/npm \
+		$(WEBUI_CMAKE_ARGS) \
 		-DPython_EXECUTABLE=/usr/bin/python3 \
 		-DSUNSHINE_ASSETS_DIR=/usr/share/monitorize/sunshine/assets \
 		-DSUNSHINE_ENABLE_DRM=ON \
@@ -64,7 +74,7 @@ override_dh_auto_build:
 		-DSUNSHINE_ENABLE_WAYLAND=ON \
 		-DSUNSHINE_ENABLE_X11=ON \
 		-DSUNSHINE_EXECUTABLE_PATH=/usr/libexec/monitorize/sunshine; \
-	cmake --build sunshine-build --parallel "$${MONITORIZE_BUILD_JOBS}"
+	cmake --build sunshine-build --parallel "$(MONITORIZE_BUILD_JOBS)"
 
 override_dh_auto_install:
 	dh_auto_install
