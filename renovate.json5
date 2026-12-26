@@ -16,7 +16,7 @@
   ],
   "automerge": false,
   "platformAutomerge": false,
-  "dependencyDashboard": true,
+  "dependencyDashboard": false,
   "dependencyDashboardTitle": "Dependency Dashboard",
   "ignorePaths": [
     "**/node_modules/**",
