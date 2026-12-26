@@ -18,6 +18,7 @@ set -uo pipefail
 TARGET="${COMPAT_TARGET:?}"
 PM="${COMPAT_PM:?}"
 ASSET="${COMPAT_ASSET:?}"
+PKG_PATH="${COMPAT_PKG_PATH:-/tmp/monitorize-pkg}"
 RELEASE_TAG="${COMPAT_RELEASE_TAG:?}"
 OUT_DIR="/compat-out"
 mkdir -p "${OUT_DIR}"
@@ -39,10 +40,11 @@ record_failure() {
 }
 
 write_report() {
-    python3 - "${OUT_DIR}/result.json" \
-        "${TARGET}" "${PM}" "${ASSET}" "${RELEASE_TAG}" \
-        "${STATUS}" "${FAILURE_KIND}" "${FAILED_STEP}" "${DIAGNOSTIC}" \
-        "${OUT_DIR}/elf-report.json" <<'PYTHON'
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "${OUT_DIR}/result.json" \
+            "${TARGET}" "${PM}" "${ASSET}" "${RELEASE_TAG}" \
+            "${STATUS}" "${FAILURE_KIND}" "${FAILED_STEP}" "${DIAGNOSTIC}" \
+            "${OUT_DIR}/elf-report.json" <<'PYTHON'
 import json
 import sys
 from pathlib import Path
@@ -68,6 +70,20 @@ payload = {
 }
 Path(out_path).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 PYTHON
+    else
+        cat > "${OUT_DIR}/result.json" <<JSON
+{
+  "target": "${TARGET}",
+  "package_manager": "${PM}",
+  "asset": "${ASSET}",
+  "release_tag": "${RELEASE_TAG}",
+  "status": "${STATUS}",
+  "failure_kind": "${FAILURE_KIND}",
+  "failed_step": "${FAILED_STEP}",
+  "diagnostic": "${DIAGNOSTIC//\"/\\\"}"
+}
+JSON
+    fi
 }
 
 trap write_report EXIT
@@ -76,6 +92,11 @@ echo "=== [${TARGET}] Step 1/2: Full distribution update (${PM}) ==="
 case "${PM}" in
     pacman)
         sed -i '/^[[:space:]]*NoExtract[[:space:]]*=.*usr\/share\/doc\/\*/d' /etc/pacman.conf || true
+        # Unprivileged containers cannot create nested network namespaces for
+        # pacman 7.1's Landlock/network sandbox (needed on CachyOS images).
+        if ! grep -Eq '^[[:space:]]*DisableSandbox([[:space:]]|$)' /etc/pacman.conf; then
+            sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf || true
+        fi
         if ! pacman -Syu --noconfirm --needed binutils desktop-file-utils libcap python; then
             record_failure "infrastructure_failure" "system-update" "pacman -Syu failed (mirror or keyring issue)"
             exit 1
@@ -92,9 +113,18 @@ case "${PM}" in
         }
         ;;
     zypper)
-        if ! zypper --non-interactive --gpg-auto-import-keys refresh || \
-           ! zypper --non-interactive dup --no-recommends; then
-            record_failure "infrastructure_failure" "system-update" "zypper refresh/dup failed"
+        zypper_ok=0
+        for attempt in 1 2 3; do
+            if zypper --non-interactive --gpg-auto-import-keys refresh --force && \
+               zypper --non-interactive dup --no-recommends; then
+                zypper_ok=1
+                break
+            fi
+            echo "zypper refresh/dup attempt ${attempt} failed; retrying..." >&2
+            sleep 5
+        done
+        if [[ "${zypper_ok}" != 1 ]]; then
+            record_failure "infrastructure_failure" "system-update" "zypper refresh/dup failed after retries"
             exit 1
         fi
         zypper --non-interactive install --no-recommends binutils desktop-file-utils python3 || {
@@ -122,25 +152,25 @@ esac
 echo "=== [${TARGET}] Step 3/4: Install published package (${ASSET}) ==="
 case "${PM}" in
     pacman)
-        if ! pacman -U --noconfirm /tmp/monitorize-pkg 2>&1 | tee "${OUT_DIR}/install.log"; then
+        if ! pacman -U --noconfirm "${PKG_PATH}" 2>&1 | tee "${OUT_DIR}/install.log"; then
             record_failure "dependency_abi_failure" "package-install" "pacman -U failed (likely dependency or version constraint mismatch)"
             exit 1
         fi
         ;;
     dnf)
-        if ! dnf -y --setopt=install_weak_deps=False install /tmp/monitorize-pkg 2>&1 | tee "${OUT_DIR}/install.log"; then
+        if ! dnf -y --setopt=install_weak_deps=False install "${PKG_PATH}" 2>&1 | tee "${OUT_DIR}/install.log"; then
             record_failure "dependency_abi_failure" "package-install" "dnf install failed (likely SONAME or dependency mismatch)"
             exit 1
         fi
         ;;
     zypper)
-        if ! zypper --non-interactive install --allow-unsigned-rpm --no-recommends /tmp/monitorize-pkg 2>&1 | tee "${OUT_DIR}/install.log"; then
+        if ! zypper --non-interactive install --allow-unsigned-rpm --no-recommends "${PKG_PATH}" 2>&1 | tee "${OUT_DIR}/install.log"; then
             record_failure "dependency_abi_failure" "package-install" "zypper install failed (likely SONAME or dependency mismatch)"
             exit 1
         fi
         ;;
     apt)
-        if ! apt-get install -y --no-install-recommends /tmp/monitorize-pkg 2>&1 | tee "${OUT_DIR}/install.log"; then
+        if ! apt-get install -y --no-install-recommends "${PKG_PATH}" 2>&1 | tee "${OUT_DIR}/install.log"; then
             record_failure "dependency_abi_failure" "package-install" "apt-get install failed (likely shared library or Python dependency mismatch)"
             exit 1
         fi

@@ -25,7 +25,16 @@
           inherit system;
           overlays = [ overlay ];
           config.allowUnfreePredicate = pkg:
-            nixpkgs.lib.hasPrefix "cuda" (nixpkgs.lib.getName pkg);
+            let
+              name = nixpkgs.lib.getName pkg;
+            in
+            builtins.any (prefix: nixpkgs.lib.hasPrefix prefix name) [
+              "cuda"
+              "libcu"
+              "libnpp"
+              "libnv"
+              "nvidia"
+            ];
         };
       in
       {
