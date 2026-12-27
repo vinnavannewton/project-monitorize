@@ -1,0 +1,103 @@
+{
+  "base_url": "https://repo.vinnavan.com",
+  "bucket_name": "monitorize-repo",
+  "repo_name": "monitorize",
+  "title": "Monitorize Package Repository",
+  "homepage": "https://github.com/vinnavannewton/project-monitorize",
+  "maintainer": "vinnavannewton <vinnavannewton@proton.me>",
+  "gpg": {
+    "ascii_key_path": "monitorize.asc",
+    "binary_key_path": "monitorize.gpg"
+  },
+  "retention": {
+    "keep_versions_per_package": 2
+  },
+  "cache_control": {
+    "immutable": "public, max-age=31536000, immutable",
+    "mutable": "public, max-age=300, must-revalidate"
+  },
+  "auto_heal": {
+    "rolling_targets": [
+      "arch",
+      "tumbleweed"
+    ],
+    "cooldown_hours": 24,
+    "max_revisions_per_week": 3
+  },
+  "targets": {
+    "arch": {
+      "format": "pacman",
+      "label": "Arch Linux / CachyOS (x86_64)",
+      "repo_path": "arch/x86_64",
+      "db_name": "monitorize",
+      "monitorize_asset_target": "arch",
+      "vkms_asset_glob": "monitorize-vkms-*-any.pkg.tar.zst",
+      "container_image": "docker.io/library/archlinux:base"
+    },
+    "fedora-44": {
+      "format": "rpm",
+      "label": "Fedora 44 (x86_64)",
+      "repo_path": "rpm/fedora-44/x86_64",
+      "repo_file_path": "rpm/fedora-44/monitorize.repo",
+      "monitorize_asset_target": "fedora-44",
+      "vkms_asset_glob": "monitorize-vkms-*-fedora.noarch.rpm",
+      "container_image": "registry.fedoraproject.org/fedora:44"
+    },
+    "fedora-45": {
+      "format": "rpm",
+      "label": "Fedora 45 (x86_64)",
+      "repo_path": "rpm/fedora-45/x86_64",
+      "repo_file_path": "rpm/fedora-45/monitorize.repo",
+      "monitorize_asset_target": "fedora-45",
+      "vkms_asset_glob": "monitorize-vkms-*-fedora.noarch.rpm",
+      "container_image": "registry.fedoraproject.org/fedora:45"
+    },
+    "tumbleweed": {
+      "format": "rpm",
+      "label": "openSUSE Tumbleweed (x86_64)",
+      "repo_path": "rpm/opensuse-tumbleweed/x86_64",
+      "repo_file_path": "rpm/opensuse-tumbleweed/monitorize.repo",
+      "monitorize_asset_target": "tumbleweed",
+      "vkms_asset_glob": "monitorize-vkms-*-opensuse-tumbleweed.noarch.rpm",
+      "container_image": "registry.opensuse.org/opensuse/tumbleweed:latest"
+    },
+    "ubuntu-24.04": {
+      "format": "apt",
+      "label": "Ubuntu 24.04 LTS (amd64)",
+      "repo_path": "apt/ubuntu-24.04",
+      "sources_file_path": "apt/ubuntu-24.04/monitorize.sources",
+      "codename": "noble",
+      "monitorize_asset_target": "ubuntu-24.04",
+      "vkms_asset_glob": "monitorize-vkms_*_all.deb",
+      "container_image": "docker.io/library/ubuntu:24.04"
+    },
+    "ubuntu-26.04": {
+      "format": "apt",
+      "label": "Ubuntu 26.04 LTS (amd64)",
+      "repo_path": "apt/ubuntu-26.04",
+      "sources_file_path": "apt/ubuntu-26.04/monitorize.sources",
+      "codename": "resolute",
+      "monitorize_asset_target": "ubuntu-26.04",
+      "vkms_asset_glob": "monitorize-vkms_*_all.deb",
+      "container_image": "docker.io/library/ubuntu:26.04"
+    },
+    "debian-trixie": {
+      "format": "apt",
+      "label": "Debian 13 Trixie (amd64)",
+      "repo_path": "apt/debian-13",
+      "sources_file_path": "apt/debian-13/monitorize.sources",
+      "codename": "trixie",
+      "monitorize_asset_target": "debian-trixie",
+      "vkms_asset_glob": "monitorize-vkms_*_all.deb",
+      "container_image": "docker.io/library/debian:trixie"
+    }
+  },
+  "flatpak": {
+    "app_id": "com.vinnavan.monitorize",
+    "branch": "master",
+    "repo_path": "flatpak/repo",
+    "flatpakrepo_path": "flatpak/monitorize.flatpakrepo",
+    "flatpakref_path": "flatpak/com.vinnavan.monitorize.flatpakref",
+    "runtime_repo": "https://dl.flathub.org/repo/flathub.flatpakrepo"
+  }
+}

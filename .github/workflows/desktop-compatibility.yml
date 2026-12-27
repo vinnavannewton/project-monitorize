@@ -2,6 +2,9 @@ name: Desktop distribution compatibility
 
 on:
   schedule:
+    # Every 6 hours: fast rolling-distro checks (Arch, CachyOS, Tumbleweed)
+    - cron: '17 */6 * * *'
+    # Every 12 hours: full compatibility matrix (all native targets + Flatpak + Nix)
     - cron: '23 */12 * * *'
   workflow_dispatch:
     inputs:
@@ -27,6 +30,11 @@ on:
         required: false
         default: ""
         type: string
+      allow_auto_heal:
+        description: "Allow guarded auto-heal rebuild if a confirmed ABI failure occurs (requires MONITORIZE_AUTO_HEAL_ENABLED=true)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -56,6 +64,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           SELECTED_TARGET: ${{ inputs.target || 'all' }}
           REQUESTED_TAG: ${{ inputs.release_tag || '' }}
+          EVENT_SCHEDULE: ${{ github.event.schedule || '' }}
         run: |
           set -euo pipefail
           if [[ -n "${REQUESTED_TAG}" ]]; then
@@ -68,22 +77,31 @@ jobs:
           echo "release_tag=${release_tag}" >> "${GITHUB_OUTPUT}"
           echo "release_version=${release_version}" >> "${GITHUB_OUTPUT}"
 
+          rolling_only="false"
+          if [[ "${EVENT_SCHEDULE}" == "17 */6 * * *" ]]; then
+            rolling_only="true"
+          fi
+
           if [[ "${SELECTED_TARGET}" == "flatpak" || "${SELECTED_TARGET}" == "nix" ]]; then
             echo 'native_matrix={"include":[]}' >> "${GITHUB_OUTPUT}"
             echo "run_native=false" >> "${GITHUB_OUTPUT}"
+          elif [[ "${rolling_only}" == "true" ]]; then
+            matrix="$(python3 scripts/package-assets.py compat-matrix --rolling-only --target "${SELECTED_TARGET}")"
+            echo "native_matrix=${matrix}" >> "${GITHUB_OUTPUT}"
+            echo "run_native=true" >> "${GITHUB_OUTPUT}"
           else
             matrix="$(python3 scripts/package-assets.py compat-matrix --target "${SELECTED_TARGET}")"
             echo "native_matrix=${matrix}" >> "${GITHUB_OUTPUT}"
             echo "run_native=true" >> "${GITHUB_OUTPUT}"
           fi
 
-          if [[ "${SELECTED_TARGET}" == "all" || "${SELECTED_TARGET}" == "flatpak" ]]; then
+          if [[ "${rolling_only}" == "false" && ("${SELECTED_TARGET}" == "all" || "${SELECTED_TARGET}" == "flatpak") ]]; then
             echo "run_flatpak=true" >> "${GITHUB_OUTPUT}"
           else
             echo "run_flatpak=false" >> "${GITHUB_OUTPUT}"
           fi
 
-          if [[ "${SELECTED_TARGET}" == "all" || "${SELECTED_TARGET}" == "nix" ]]; then
+          if [[ "${rolling_only}" == "false" && ("${SELECTED_TARGET}" == "all" || "${SELECTED_TARGET}" == "nix") ]]; then
             echo "run_nix=true" >> "${GITHUB_OUTPUT}"
           else
             echo "run_nix=false" >> "${GITHUB_OUTPUT}"
@@ -228,6 +246,43 @@ jobs:
             --volume "${PWD}/compat-out:/compat-out" \
             "${IMAGE}" /bin/bash /compat/compat-container-test.sh \
             2>&1 | tee compat-out/container.log || true
+
+          # Confirmation retry on dependency_abi_failure to rule out transient mirror/CDN flakes
+          first_kind="$(python3 -c 'import json; d=json.load(open("compat-out/result.json")); print(d.get("status",""), d.get("failure_kind",""))' 2>/dev/null || true)"
+          if [[ "${first_kind}" == "failed dependency_abi_failure" ]]; then
+            echo "==> [${TARGET}] First attempt reported dependency_abi_failure; running confirmation retry after 15s..."
+            cp compat-out/result.json compat-out/attempt1-result.json
+            cp compat-out/container.log compat-out/attempt1-container.log || true
+            sleep 15
+            mkdir -p compat-retry
+            podman run --rm --arch amd64 --cap-add SETFCAP --security-opt label=disable \
+              --env "COMPAT_TARGET=${TARGET}" \
+              --env "COMPAT_PM=${PM}" \
+              --env "COMPAT_ASSET=${asset_name}" \
+              --env "COMPAT_PKG_PATH=/tmp/${asset_name}" \
+              --env "COMPAT_RELEASE_TAG=${RELEASE_TAG}" \
+              --volume "${PWD}/compat-out/${asset_name}:/tmp/${asset_name}:ro" \
+              --volume "${PWD}/packaging/common/check-elf-deps.py:/compat/check-elf-deps.py:ro" \
+              --volume "${PWD}/packaging/common/compat-container-test.sh:/compat/compat-container-test.sh:ro" \
+              --volume "${PWD}/compat-retry:/compat-out" \
+              "${IMAGE}" /bin/bash /compat/compat-container-test.sh \
+              2>&1 | tee compat-out/retry-container.log || true
+            python3 - <<'PYTHON'
+          import json
+          from pathlib import Path
+          retry_path = Path("compat-retry/result.json")
+          out_path = Path("compat-out/result.json")
+          if retry_path.is_file():
+              retry = json.loads(retry_path.read_text(encoding="utf-8"))
+              if retry.get("status") == "failed" and retry.get("failure_kind") == "dependency_abi_failure":
+                  retry["confirmed_abi_failure"] = True
+                  retry["confirmation_attempts"] = 2
+              else:
+                  retry["confirmed_abi_failure"] = False
+                  retry["confirmation_attempts"] = 2
+              out_path.write_text(json.dumps(retry, indent=2) + "\n", encoding="utf-8")
+          PYTHON
+          fi
 
       - name: Upload target compatibility logs
         if: always()
@@ -415,3 +470,119 @@ jobs:
             --summary-file "${GITHUB_STEP_SUMMARY}" \
             --run-url "${run_url}" \
             "${sync_flag[@]}"
+
+  auto-heal:
+    name: Guarded auto-heal rebuild for confirmed ABI failures
+    needs: [plan, native-compat, report]
+    if: >-
+      always() &&
+      vars.MONITORIZE_AUTO_HEAL_ENABLED == 'true' &&
+      (github.event_name == 'schedule' || inputs.allow_auto_heal == true)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: write
+      issues: write
+      actions: write
+    steps:
+      - name: Reclaim runner disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          sudo apt-get clean
+          df -h /
+
+      - name: Checkout repository with full history and submodules
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Download compatibility results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: compat-logs-*
+          path: compat-results
+
+      - name: Evaluate guarded auto-heal policy
+        id: policy
+        run: |
+          set -euo pipefail
+          python3 scripts/compat-auto-heal.py compat-results --output-json auto-heal-plan.json
+          eligible_count="$(python3 -c 'import json; print(len(json.load(open("auto-heal-plan.json"))["eligible"]))')"
+          echo "eligible_count=${eligible_count}" >> "${GITHUB_OUTPUT}"
+
+      - name: Rebuild, smoke-test, and publish healed packages
+        if: ${{ steps.policy.outputs.eligible_count != '0' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          MONITORIZE_BUILD_JOBS: "2"
+          MONITORIZE_RELEASE_COMPRESSION: "1"
+        run: |
+          set -euo pipefail
+          git config user.name "vinnavannewton"
+          git config user.email "vinnavannewton@proton.me"
+
+          mapfile -t targets < <(python3 -c 'import json; [print(e["target"]) for e in json.load(open("auto-heal-plan.json"))["eligible"]]')
+          healed_targets=()
+
+          for target in "${targets[@]}"; do
+            echo "==> [auto-heal] Preparing revision bump for ${target}"
+            diag="$(python3 -c 'import json, sys; e=[x for x in json.load(open("auto-heal-plan.json"))["eligible"] if x["target"]==sys.argv[1]][0]; print(e["diagnostic"])' "${target}")"
+            version="$(python3 -c 'import json, sys; e=[x for x in json.load(open("auto-heal-plan.json"))["eligible"] if x["target"]==sys.argv[1]][0]; print(e["version"])' "${target}")"
+
+            python3 scripts/bump-revision.py "${target}" --reason "Auto-heal rebuild after confirmed ${target} ABI failure (${diag:0:120})"
+            new_rev="$(python3 scripts/package-assets.py revision "${target}")"
+            asset_name="$(python3 scripts/package-assets.py name "${target}" "${version}" --revision "${new_rev}" --include-revision)"
+            release_tag="monitorize-v${version}"
+            pkg_tag="monitorize-pkg-${target}-v${version}-r${new_rev}"
+
+            # Native builders archive HEAD and require a clean tracked worktree; commit locally before building.
+            git add packaging/
+            GIT_AUTHOR_NAME="vinnavannewton" GIT_AUTHOR_EMAIL="vinnavannewton@proton.me" \
+            GIT_COMMITTER_NAME="vinnavannewton" GIT_COMMITTER_EMAIL="vinnavannewton@proton.me" \
+              git commit -m "Bump ${target} package revision to ${version}-${new_rev} (auto-heal)"
+
+            build_ok=true
+            case "${target}" in
+              arch) ./packaging/arch/build.sh || build_ok=false ;;
+              fedora-45) ./packaging/rpm/fedora-45/build.sh || build_ok=false ;;
+              fedora-44) ./packaging/rpm/fedora-44/build.sh || build_ok=false ;;
+              tumbleweed) ./packaging/tumbleweed/build.sh || build_ok=false ;;
+              debian-trixie) ./packaging/deb/debian-trixie/build.sh || build_ok=false ;;
+              ubuntu-24.04) ./packaging/deb/ubuntu-24.04/build.sh || build_ok=false ;;
+              ubuntu-26.04) ./packaging/deb/ubuntu-26.04/build.sh || build_ok=false ;;
+              *) echo "Unsupported auto-heal target: ${target}" >&2; build_ok=false ;;
+            esac
+
+            if [[ "${build_ok}" != "true" ]]; then
+              echo "::error::[auto-heal] Rebuild/smoke-test failed for ${target}; reverting local commit without publishing." >&2
+              git reset --hard HEAD~1
+              continue
+            fi
+
+            built_path="$(python3 scripts/package-assets.py path "${target}" "${version}")"
+            test -s "${built_path}"
+            mkdir -p healed-assets
+            cp "${built_path}" "healed-assets/${asset_name}"
+
+            # Never overwrite an existing release asset
+            if gh release view "${release_tag}" --repo "${GH_REPO}" --json assets | grep -Fq "\"name\":\"${asset_name}\""; then
+              echo "::error::[auto-heal] Asset ${asset_name} already exists on ${release_tag}; skipping upload." >&2
+              git reset --hard HEAD~1
+              continue
+            fi
+
+            git tag -a "${pkg_tag}" -m "Auto-heal package revision ${target} ${version}-${new_rev}"
+            git push origin HEAD:main
+            git push origin "${pkg_tag}"
+            gh release upload "${release_tag}" "healed-assets/${asset_name}" --repo "${GH_REPO}"
+            healed_targets+=("${target}")
+          done
+
+          if (( ${#healed_targets[@]} > 0 )); then
+            joined="$(IFS=,; echo "${healed_targets[*]}")"
+            echo "==> [auto-heal] Triggering repo-publish.yml for healed targets: ${joined}"
+            gh workflow run repo-publish.yml --repo "${GH_REPO}" -f "targets=${joined}" || true
+          fi

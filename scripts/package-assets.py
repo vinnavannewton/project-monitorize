@@ -79,7 +79,10 @@ def filename(target, version, revision=None, include_revision=False):
     return f"monitorize-{version}-{spec.distro}-{spec.arch}.{spec.extension}"
 
 
-def compat_matrix(selected: str = "all") -> dict:
+ROLLING_COMPAT_TARGETS = ("arch", "cachyos", "tumbleweed")
+
+
+def compat_matrix(selected: str = "all", *, rolling_only: bool = False) -> dict:
     entries = []
     for target, spec in TARGETS.items():
         entries.append({
@@ -100,6 +103,8 @@ def compat_matrix(selected: str = "all") -> dict:
         "package_manager": "pacman",
         "cd_enabled": True,
     })
+    if rolling_only:
+        entries = [entry for entry in entries if entry["target"] in ROLLING_COMPAT_TARGETS]
     if selected and selected != "all":
         entries = [entry for entry in entries if entry["target"] == selected]
     return {"include": entries}
@@ -115,12 +120,13 @@ def main():
     parser.add_argument("--revision", type=int, default=None, help="Explicit package revision (>= 1).")
     parser.add_argument("--include-revision", action="store_true", help="Always include -REV in filename even when REV=1.")
     parser.add_argument("--target", default="all", help="Filter compat-matrix to a single target.")
+    parser.add_argument("--rolling-only", action="store_true", help="Filter compat-matrix to rolling targets (arch, cachyos, tumbleweed).")
     args = parser.parse_args()
     enabled = [target for target, spec in TARGETS.items() if spec.cd_enabled]
     if args.command == "matrix" and not args.arguments:
         print(json.dumps({"include": [{"target": target, "label": TARGETS[target].label} for target in enabled]}))
     elif args.command == "compat-matrix" and not args.arguments:
-        print(json.dumps(compat_matrix(args.target)))
+        print(json.dumps(compat_matrix(args.target, rolling_only=args.rolling_only)))
     elif args.command == "manifest" and len(args.arguments) == 1:
         print(json.dumps([filename(target, args.arguments[0]) for target in enabled]))
     elif args.command == "revision" and len(args.arguments) == 1:

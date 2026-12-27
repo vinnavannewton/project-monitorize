@@ -1,0 +1,365 @@
+#!/usr/bin/env python3
+"""Atomically publish a generated Monitorize repository tree to Cloudflare R2.
+
+Atomic upload order prevents 404s and Hash Sum Mismatch errors during updates:
+  Phase 1: Upload immutable versioned blobs FIRST (packages, .sig, repodata/<hash>-*,
+           OSTree objects/deltas) with `Cache-Control: public, max-age=31536000, immutable`.
+  Phase 2: Upload mutable index/config files SECOND (repomd.xml*, InRelease, Release*,
+           Packages*, monitorize.db*, Flatpak summary*, *.repo, *.sources, *.flatpakrepo)
+           with `Cache-Control: public, max-age=300, must-revalidate`.
+  Phase 3: Delete pruned obsolete remote objects LAST (only after new indexes are live).
+  Phase 4: Optionally purge only the mutable index URLs from Cloudflare CDN edge cache.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import mimetypes
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+DEFAULT_CONFIG = SCRIPT_DIR / "config.json"
+
+# Immutable files are content-addressed or versioned and safe to cache at Cloudflare's edge for 1 year.
+IMMUTABLE_SUFFIXES = (
+    ".rpm",
+    ".deb",
+    ".pkg.tar.zst",
+    ".pkg.tar.zst.sig",
+    ".filez",
+    ".dirtree",
+    ".dirmeta",
+    ".commit",
+    ".commitmeta",
+    ".sizes2",
+)
+REPODATA_HASHED_RE = re.compile(r"(?:^|/)repodata/[0-9a-f]{32,}-")
+APT_BY_HASH_RE = re.compile(r"(?:^|/)by-hash/SHA(?:256|512)/[0-9a-f]{64,}$")
+FLATPAK_IMMUTABLE_PREFIXES = (
+    "flatpak/repo/objects/",
+    "flatpak/repo/deltas/",
+    "flatpak/repo/delta-indexes/",
+)
+# Top-level signed repository entrypoints must be published AFTER secondary mutable
+# indexes (such as APT Packages* or pacman *.db.tar.gz*) for atomic switch-over.
+MUTABLE_ENTRYPOINT_NAMES = (
+    "InRelease",
+    "Release",
+    "Release.gpg",
+    "repomd.xml",
+    "repomd.xml.asc",
+    "monitorize.db",
+    "monitorize.db.sig",
+    "summary",
+    "summary.sig",
+    "repo-manifest.json",
+)
+
+
+@dataclass(frozen=True)
+class UploadItem:
+    rel_path: str
+    local_path: Path
+    phase: str  # "immutable" or "mutable"
+    cache_control: str
+    content_type: str
+    md5_hex: str
+    size: int
+
+
+def is_immutable_path(rel_path: str) -> bool:
+    rel = rel_path.lstrip("/")
+    if rel.startswith(FLATPAK_IMMUTABLE_PREFIXES):
+        return True
+    if REPODATA_HASHED_RE.search(rel):
+        return True
+    if APT_BY_HASH_RE.search(rel):
+        return True
+    if rel.endswith(IMMUTABLE_SUFFIXES):
+        return True
+    return False
+
+
+def mutable_upload_sort_key(item: UploadItem) -> tuple[int, str]:
+    name = item.rel_path.rsplit("/", 1)[-1]
+    if name in MUTABLE_ENTRYPOINT_NAMES:
+        # Signatories (.sig/.asc/.gpg) immediately after or alongside their targets;
+        # entrypoints always after secondary index files.
+        priority = 2 if name.endswith((".sig", ".asc", ".gpg")) else 1
+        return (priority, item.rel_path)
+    return (0, item.rel_path)
+
+
+def guess_content_type(rel_path: str) -> str:
+    if rel_path.endswith(".html"):
+        return "text/html; charset=utf-8"
+    if rel_path.endswith(".json"):
+        return "application/json; charset=utf-8"
+    if rel_path.endswith((".asc", ".repo", ".sources", ".flatpakrepo", ".flatpakref", ".xml")):
+        return "text/plain; charset=utf-8"
+    if rel_path.endswith(".rpm"):
+        return "application/x-rpm"
+    if rel_path.endswith(".deb"):
+        return "application/vnd.debian.binary-package"
+    if rel_path.endswith(".zst"):
+        return "application/zstd"
+    if rel_path.endswith(".gz"):
+        return "application/gzip"
+    if rel_path.endswith(".xz"):
+        return "application/x-xz"
+    guessed, _ = mimetypes.guess_type(rel_path)
+    return guessed or "application/octet-stream"
+
+
+def md5_hex(path: Path) -> str:
+    h = hashlib.md5()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def build_publish_plan(
+    repo_dir: Path,
+    config: dict,
+    remote_etags: dict[str, str] | None = None,
+) -> tuple[list[UploadItem], list[UploadItem], list[str]]:
+    """Return (immutable_uploads, mutable_uploads, remote_deletes)."""
+    remote_etags = remote_etags or {}
+    cc_immutable = config["cache_control"]["immutable"]
+    cc_mutable = config["cache_control"]["mutable"]
+
+    immutable_uploads: list[UploadItem] = []
+    mutable_uploads: list[UploadItem] = []
+    local_keys: set[str] = set()
+
+    for path in sorted(repo_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(repo_dir).as_posix()
+        local_keys.add(rel)
+        digest = md5_hex(path)
+        size = path.stat().st_size
+        remote_etag = remote_etags.get(rel, "").strip('"')
+        immutable = is_immutable_path(rel)
+
+        # Skip unchanged immutable objects to save Class A write operations.
+        if immutable and remote_etag == digest:
+            continue
+
+        item = UploadItem(
+            rel_path=rel,
+            local_path=path,
+            phase="immutable" if immutable else "mutable",
+            cache_control=cc_immutable if immutable else cc_mutable,
+            content_type=guess_content_type(rel),
+            md5_hex=digest,
+            size=size,
+        )
+        if immutable:
+            immutable_uploads.append(item)
+        else:
+            mutable_uploads.append(item)
+
+    mutable_uploads.sort(key=mutable_upload_sort_key)
+    remote_deletes = sorted(k for k in remote_etags if k not in local_keys)
+    return immutable_uploads, mutable_uploads, remote_deletes
+
+
+def make_r2_client():
+    try:
+        import boto3  # type: ignore
+        from botocore.config import Config  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError("boto3 is required for live R2 sync. Install with: pip install boto3") from exc
+
+    account_id = os.environ.get("R2_ACCOUNT_ID", "").strip()
+    access_key = os.environ.get("R2_ACCESS_KEY_ID", "").strip()
+    secret_key = os.environ.get("R2_SECRET_ACCESS_KEY", "").strip()
+    endpoint = os.environ.get("R2_ENDPOINT_URL", "").strip() or (
+        f"https://{account_id}.r2.cloudflarestorage.com" if account_id else ""
+    )
+    if not endpoint or not access_key or not secret_key:
+        raise RuntimeError(
+            "Missing R2 credentials. Set R2_ACCOUNT_ID (or R2_ENDPOINT_URL), "
+            "R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY."
+        )
+    return boto3.client(
+        "s3",
+        endpoint_url=endpoint,
+        aws_access_key_id=access_key,
+        aws_secret_access_key=secret_key,
+        region_name="auto",
+        config=Config(signature_version="s3v4"),
+    )
+
+
+def list_remote_objects(client, bucket: str) -> dict[str, str]:
+    etags: dict[str, str] = {}
+    paginator = client.get_paginator("list_objects_v2")
+    for page in paginator.paginate(Bucket=bucket):
+        for obj in page.get("Contents", []):
+            etags[obj["Key"]] = obj.get("ETag", "").strip('"')
+    return etags
+
+
+def download_existing_state(client, bucket: str, dest_dir: Path) -> int:
+    """Download existing R2 repository state for incremental merging."""
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    remote = list_remote_objects(client, bucket)
+    count = 0
+    for key in sorted(remote):
+        target = dest_dir / key
+        target.parent.mkdir(parents=True, exist_ok=True)
+        client.download_file(bucket, key, str(target))
+        count += 1
+    return count
+
+
+def purge_cloudflare_cache(base_url: str, mutable_items: list[UploadItem]) -> None:
+    zone_id = os.environ.get("CLOUDFLARE_ZONE_ID", "").strip()
+    api_token = os.environ.get("CLOUDFLARE_API_TOKEN", "").strip()
+    if not zone_id or not api_token:
+        print("==> Skipping Cloudflare cache purge (CLOUDFLARE_ZONE_ID / CLOUDFLARE_API_TOKEN not set).")
+        return
+
+    urls = [f"{base_url.rstrip('/')}/{item.rel_path}" for item in mutable_items]
+    if any(item.rel_path == "index.html" for item in mutable_items):
+        urls.append(f"{base_url.rstrip('/')}/")
+    if not urls:
+        return
+    print(f"==> Purging {len(urls)} mutable metadata URL(s) from Cloudflare CDN cache")
+    # Cloudflare purge_cache accepts up to 30 URLs per API call.
+    for i in range(0, len(urls), 30):
+        batch = urls[i:i + 30]
+        req = urllib.request.Request(
+            f"https://api.cloudflare.com/client/v4/zones/{zone_id}/purge_cache",
+            data=json.dumps({"files": batch}).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {api_token}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                if not body.get("success"):
+                    raise RuntimeError(f"Cloudflare purge failed: {body}")
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"Cloudflare cache purge request failed: {exc}") from exc
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_pull = sub.add_parser("pull", help="Download existing R2 repo state into a local directory")
+    p_pull.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    p_pull.add_argument("--bucket", default=None)
+    p_pull.add_argument("--dest-dir", type=Path, required=True)
+
+    p_pub = sub.add_parser("publish", help="Atomically publish a built repository tree to R2")
+    p_pub.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    p_pub.add_argument("--bucket", default=None)
+    p_pub.add_argument("--repo-dir", type=Path, required=True)
+    p_pub.add_argument("--dry-run", action="store_true", help="Compute and print publish plan without touching R2")
+    p_pub.add_argument("--no-delete", action="store_true", help="Do not delete obsolete remote files")
+    p_pub.add_argument("--no-purge", action="store_true", help="Skip Cloudflare cache purge API call")
+
+    args = parser.parse_args(argv)
+    config = json.loads(args.config.read_text(encoding="utf-8"))
+    bucket = args.bucket or os.environ.get("R2_BUCKET_NAME", "").strip() or config["bucket_name"]
+
+    if args.command == "pull":
+        client = make_r2_client()
+        count = download_existing_state(client, bucket, args.dest_dir)
+        print(f"==> Pulled {count} existing object(s) from r2://{bucket} into {args.dest_dir}")
+        return 0
+
+    repo_dir = args.repo_dir.resolve()
+    if not repo_dir.is_dir():
+        print(f"error: repo directory does not exist: {repo_dir}", file=sys.stderr)
+        return 1
+
+    if args.dry_run:
+        imm, mut, dels = build_publish_plan(repo_dir, config, remote_etags={})
+        print(json.dumps({
+            "mode": "dry-run",
+            "bucket": bucket,
+            "base_url": config["base_url"],
+            "phase1_immutable_uploads": [i.rel_path for i in imm],
+            "phase2_mutable_uploads": [m.rel_path for m in mut],
+            "phase3_remote_deletes": dels,
+        }, indent=2))
+        return 0
+
+    client = make_r2_client()
+    remote_etags = list_remote_objects(client, bucket)
+    imm, mut, dels = build_publish_plan(repo_dir, config, remote_etags=remote_etags)
+
+    print(
+        f"==> Publishing to r2://{bucket}: "
+        f"{len(imm)} immutable upload(s), {len(mut)} mutable upload(s), {len(dels)} obsolete delete(s)"
+    )
+
+    from boto3.s3.transfer import TransferConfig  # type: ignore
+
+    # Keep single-PUT uploads up to 256 MiB so R2 ETags remain plain MD5 hex digests
+    # and unchanged immutable packages are skipped on subsequent publishes.
+    transfer_cfg = TransferConfig(multipart_threshold=256 * 1024 * 1024)
+
+    # Phase 1: Immutable versioned packages & OSTree objects FIRST
+    for item in imm:
+        print(f"  [phase 1 / immutable] PUT {item.rel_path} ({item.size} bytes)")
+        client.upload_file(
+            str(item.local_path),
+            bucket,
+            item.rel_path,
+            ExtraArgs={
+                "CacheControl": item.cache_control,
+                "ContentType": item.content_type,
+            },
+            Config=transfer_cfg,
+        )
+
+    # Phase 2: Mutable index/metadata files SECOND (atomic switch-over)
+    for item in mut:
+        print(f"  [phase 2 / mutable]   PUT {item.rel_path} ({item.size} bytes)")
+        client.upload_file(
+            str(item.local_path),
+            bucket,
+            item.rel_path,
+            ExtraArgs={
+                "CacheControl": item.cache_control,
+                "ContentType": item.content_type,
+            },
+            Config=transfer_cfg,
+        )
+
+    # Phase 3: Prune obsolete files LAST
+    if dels and not args.no_delete:
+        print(f"  [phase 3 / prune]     Deleting {len(dels)} obsolete object(s)")
+        for i in range(0, len(dels), 1000):
+            batch = [{"Key": k} for k in dels[i:i + 1000]]
+            client.delete_objects(Bucket=bucket, Delete={"Objects": batch})
+
+    # Phase 4: Purge only mutable metadata URLs at Cloudflare edge
+    if not args.no_purge:
+        purge_cloudflare_cache(config["base_url"], mut)
+
+    print(f"==> Atomic publish to {config['base_url']} complete.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

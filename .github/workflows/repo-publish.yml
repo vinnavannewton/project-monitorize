@@ -1,0 +1,282 @@
+name: Publish Package & Flatpak Repository
+
+on:
+  release:
+    types: [published]
+  workflow_run:
+    workflows:
+      - "Desktop package release"
+      - "Desktop package revision"
+      - "Flatpak CI"
+    types: [completed]
+  repository_dispatch:
+    types: [vkms-release, repo-sync]
+  schedule:
+    # Daily sync to pick up any new monitorize-vkms releases automatically.
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: "Comma-separated native targets to rebuild (or 'all')"
+        required: false
+        default: "all"
+        type: string
+      monitorize_tag:
+        description: "Specific monitorize-v* GitHub Release tag (blank = latest)"
+        required: false
+        default: ""
+        type: string
+      vkms_tag:
+        description: "Specific monitorize-vkms GitHub Release tag (blank = latest)"
+        required: false
+        default: ""
+        type: string
+      include_flatpak:
+        description: "Import latest main Flatpak bundle into self-hosted OSTree repo when available"
+        required: false
+        default: true
+        type: boolean
+      dry_run:
+        description: "Force dry-run validation (skip R2 upload even if MONITORIZE_R2_ENABLED=true)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: repo-publish
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    name: Build, sign, and publish repo.vinnavan.com
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (
+        github.event.workflow_run.conclusion == 'success' &&
+        (
+          github.event.workflow_run.name != 'Flatpak CI' ||
+          github.event.workflow_run.head_branch == 'main'
+        )
+      )
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install repository build & publish tools
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+            apt-utils flatpak gnupg ostree python3-boto3 xz-utils
+
+      - name: Determine live vs. dry-run mode
+        id: mode
+        env:
+          R2_ENABLED_VAR: ${{ vars.MONITORIZE_R2_ENABLED || 'false' }}
+          FORCE_DRY_RUN: ${{ inputs.dry_run || false }}
+          HAS_GPG_KEY: ${{ secrets.REPO_GPG_PRIVATE_KEY != '' }}
+          HAS_R2_CREDS: ${{ secrets.R2_ACCOUNT_ID != '' && secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_SECRET_ACCESS_KEY != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "${R2_ENABLED_VAR}" == "true" && "${FORCE_DRY_RUN}" != "true" ]]; then
+            if [[ "${HAS_GPG_KEY}" != "true" || "${HAS_R2_CREDS}" != "true" ]]; then
+              echo "::error::MONITORIZE_R2_ENABLED is 'true' but required REPO_GPG_PRIVATE_KEY or R2_* secrets are missing." >&2
+              exit 1
+            fi
+            echo "live_publish=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "live_publish=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Prepare GPG signing keyring
+        id: gpg
+        env:
+          LIVE_PUBLISH: ${{ steps.mode.outputs.live_publish }}
+          REPO_GPG_PRIVATE_KEY: ${{ secrets.REPO_GPG_PRIVATE_KEY }}
+          REPO_GPG_PASSPHRASE: ${{ secrets.REPO_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          GNUPG_DIR="${RUNNER_TEMP}/repo-gnupg"
+          mkdir -p "${GNUPG_DIR}"
+          chmod 700 "${GNUPG_DIR}"
+          export GNUPGHOME="${GNUPG_DIR}"
+
+          if [[ "${LIVE_PUBLISH}" == "true" ]]; then
+            if [[ -n "${REPO_GPG_PASSPHRASE:-}" ]]; then
+              printf '%s' "${REPO_GPG_PRIVATE_KEY}" | gpg --batch --pinentry-mode loopback --passphrase-fd 3 --import 3<<< "${REPO_GPG_PASSPHRASE}"
+            else
+              printf '%s' "${REPO_GPG_PRIVATE_KEY}" | gpg --batch --import
+            fi
+          else
+            cat > "${RUNNER_TEMP}/ephemeral-gpg.batch" <<'EOF'
+          %echo Generating ephemeral dry-run signing key
+          Key-Type: RSA
+          Key-Length: 3072
+          Name-Real: Monitorize Repository Dry-Run
+          Name-Email: noreply@vinnavan.com
+          Expire-Date: 1d
+          %no-protection
+          %commit
+          EOF
+            gpg --batch --generate-key "${RUNNER_TEMP}/ephemeral-gpg.batch"
+            rm -f "${RUNNER_TEMP}/ephemeral-gpg.batch"
+          fi
+
+          fpr="$(gpg --batch --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
+          if [[ -z "${fpr}" ]]; then
+            echo "::error::Failed to resolve GPG signing fingerprint." >&2
+            exit 1
+          fi
+          echo "gnupghome=${GNUPG_DIR}" >> "${GITHUB_OUTPUT}"
+          echo "fingerprint=${fpr}" >> "${GITHUB_OUTPUT}"
+
+      - name: Pull existing R2 repository state (live incremental merge)
+        if: ${{ steps.mode.outputs.live_publish == 'true' }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME || '' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/existing-repo"
+          python3 packaging/repo/publish-r2.py pull --dest-dir "${RUNNER_TEMP}/existing-repo"
+
+      - name: Download release packages and Flatpak bundle
+        id: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VKMS_REPO: vinnavannewton/monitorize-vkms
+          REQUESTED_MON_TAG: ${{ inputs.monitorize_tag || '' }}
+          REQUESTED_VKMS_TAG: ${{ inputs.vkms_tag || '' }}
+          INCLUDE_FLATPAK: ${{ inputs.include_flatpak != false }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/inputs/monitorize" "${RUNNER_TEMP}/inputs/vkms" "${RUNNER_TEMP}/inputs/flatpak"
+
+          # 1. Monitorize native release packages
+          if [[ -n "${REQUESTED_MON_TAG}" ]]; then
+            mon_tag="${REQUESTED_MON_TAG}"
+          else
+            mon_tag="$(gh release list --repo "${GH_REPO}" --exclude-drafts --exclude-pre-releases --limit 20 --json tagName \
+              | python3 -c 'import json, re, sys; tags=[r["tagName"] for r in json.load(sys.stdin) if re.fullmatch(r"monitorize-v[0-9]+(\.[0-9]+){1,2}", r["tagName"])]; print(tags[0] if tags else "")')"
+          fi
+          if [[ -n "${mon_tag}" ]]; then
+            echo "==> Downloading Monitorize assets from ${mon_tag}"
+            gh release download "${mon_tag}" --repo "${GH_REPO}" \
+              --pattern '*.pkg.tar.zst' --pattern '*.rpm' --pattern '*.deb' --pattern '*.flatpak' \
+              --dir "${RUNNER_TEMP}/inputs/monitorize" || true
+          else
+            echo "::warning::No published monitorize-v* release found."
+          fi
+
+          # 2. monitorize-vkms DKMS release packages (optional until first vkms release is tagged)
+          if [[ -n "${REQUESTED_VKMS_TAG}" ]]; then
+            vkms_tag="${REQUESTED_VKMS_TAG}"
+          else
+            vkms_tag="$(gh release list --repo "${VKMS_REPO}" --exclude-drafts --exclude-pre-releases --limit 10 --json tagName \
+              | python3 -c 'import json, sys; data=json.load(sys.stdin); print(data[0]["tagName"] if data else "")' 2>/dev/null || true)"
+          fi
+          if [[ -n "${vkms_tag}" ]]; then
+            echo "==> Downloading monitorize-vkms assets from ${vkms_tag}"
+            gh release download "${vkms_tag}" --repo "${VKMS_REPO}" \
+              --pattern '*.pkg.tar.zst' --pattern '*.rpm' --pattern '*.deb' \
+              --dir "${RUNNER_TEMP}/inputs/vkms" || true
+          else
+            echo "==> No published release found in ${VKMS_REPO} yet; continuing with Monitorize packages only."
+          fi
+
+          # 3. Flatpak bundle (prefer release asset, fallback to latest successful Flatpak CI artifact on main)
+          flatpak_bundle=""
+          if [[ "${INCLUDE_FLATPAK}" == "true" ]]; then
+            flatpak_bundle="$(find "${RUNNER_TEMP}/inputs/monitorize" -maxdepth 1 -name '*.flatpak' | head -n 1 || true)"
+            if [[ -z "${flatpak_bundle}" ]]; then
+              run_id="$(gh run list --repo "${GH_REPO}" --workflow flatpak.yml --branch main --status success --limit 1 --json databaseId \
+                | python3 -c 'import json, sys; d=json.load(sys.stdin); print(d[0]["databaseId"] if d else "")' 2>/dev/null || true)"
+              if [[ -n "${run_id}" ]]; then
+                echo "==> Downloading Flatpak bundle from Flatpak CI run ${run_id}"
+                if gh run download "${run_id}" --repo "${GH_REPO}" --name monitorize-flatpak-x86_64 --dir "${RUNNER_TEMP}/inputs/flatpak" 2>/dev/null; then
+                  flatpak_bundle="$(find "${RUNNER_TEMP}/inputs/flatpak" -maxdepth 2 -name '*.flatpak' | head -n 1 || true)"
+                else
+                  echo "==> Flatpak artifact from run ${run_id} is unavailable or expired; preserving existing OSTree state if present."
+                fi
+              fi
+            fi
+          fi
+
+          echo "monitorize_tag=${mon_tag}" >> "${GITHUB_OUTPUT}"
+          echo "vkms_tag=${vkms_tag}" >> "${GITHUB_OUTPUT}"
+          echo "flatpak_bundle=${flatpak_bundle}" >> "${GITHUB_OUTPUT}"
+          ls -lh "${RUNNER_TEMP}/inputs/monitorize" "${RUNNER_TEMP}/inputs/vkms" "${RUNNER_TEMP}/inputs/flatpak" || true
+
+      - name: Build & sign unified repository tree
+        env:
+          REPO_GPG_PASSPHRASE: ${{ steps.mode.outputs.live_publish == 'true' && secrets.REPO_GPG_PASSPHRASE || '' }}
+          SELECTED_TARGETS: ${{ inputs.targets || 'all' }}
+          FLATPAK_BUNDLE: ${{ steps.assets.outputs.flatpak_bundle }}
+          LIVE_PUBLISH: ${{ steps.mode.outputs.live_publish }}
+        run: |
+          set -euo pipefail
+          args=(
+            --output-dir "${RUNNER_TEMP}/built-repo"
+            --input-dir "${RUNNER_TEMP}/inputs/monitorize"
+            --input-dir "${RUNNER_TEMP}/inputs/vkms"
+            --gnupghome "${{ steps.gpg.outputs.gnupghome }}"
+            --gpg-key-id "${{ steps.gpg.outputs.fingerprint }}"
+            --targets "${SELECTED_TARGETS}"
+          )
+          if [[ "${LIVE_PUBLISH}" == "true" && -d "${RUNNER_TEMP}/existing-repo" ]]; then
+            args+=(--existing-repo-dir "${RUNNER_TEMP}/existing-repo")
+          fi
+          if [[ -n "${FLATPAK_BUNDLE}" && -f "${FLATPAK_BUNDLE}" ]]; then
+            args+=(--flatpak-bundle "${FLATPAK_BUNDLE}")
+          fi
+          python3 packaging/repo/build-repo.py "${args[@]}"
+
+      - name: Publish atomically to Cloudflare R2 (live)
+        if: ${{ steps.mode.outputs.live_publish == 'true' }}
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME || '' }}
+          CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 packaging/repo/publish-r2.py publish --repo-dir "${RUNNER_TEMP}/built-repo"
+
+      - name: Validate publish plan (dry-run)
+        if: ${{ steps.mode.outputs.live_publish != 'true' }}
+        run: |
+          set -euo pipefail
+          python3 packaging/repo/publish-r2.py publish --repo-dir "${RUNNER_TEMP}/built-repo" --dry-run > "${RUNNER_TEMP}/publish-plan.json"
+          python3 - "${RUNNER_TEMP}/publish-plan.json" "${GITHUB_STEP_SUMMARY}" <<'PYTHON'
+          import json, sys
+          from pathlib import Path
+
+          plan = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          summary = (
+              "## Repository Publish Dry-Run Summary\n\n"
+              "Live Cloudflare R2 publishing is currently disabled (`MONITORIZE_R2_ENABLED != 'true'` or `dry_run=true`).\n\n"
+              f"- **Target URL:** `{plan['base_url']}`\n"
+              f"- **Bucket:** `{plan['bucket']}`\n"
+              f"- **Phase 1 (immutable uploads):** {len(plan['phase1_immutable_uploads'])}\n"
+              f"- **Phase 2 (mutable metadata uploads):** {len(plan['phase2_mutable_uploads'])}\n"
+              f"- **Phase 3 (pruned deletes):** {len(plan['phase3_remote_deletes'])}\n"
+          )
+          print(summary)
+          with Path(sys.argv[2]).open("a", encoding="utf-8") as fh:
+              fh.write(summary)
+          PYTHON
+
+      - name: Clean up temporary GPG material
+        if: always()
+        run: rm -rf "${RUNNER_TEMP}/repo-gnupg"
