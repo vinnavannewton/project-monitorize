@@ -4,7 +4,7 @@
   "repo_name": "monitorize",
   "title": "Monitorize Package Repository",
   "homepage": "https://github.com/vinnavannewton/project-monitorize",
-  "maintainer": "vinnavannewton <vinnavannewton@proton.me>",
+  "maintainer": "vinnavannewton <me@vinnavan.com>",
   "gpg": {
     "ascii_key_path": "monitorize.asc",
     "binary_key_path": "monitorize.gpg"

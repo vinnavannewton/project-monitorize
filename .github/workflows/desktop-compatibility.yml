@@ -525,7 +525,7 @@ jobs:
         run: |
           set -euo pipefail
           git config user.name "vinnavannewton"
-          git config user.email "vinnavannewton@proton.me"
+          git config user.email "me@vinnavan.com"
 
           mapfile -t targets < <(python3 -c 'import json; [print(e["target"]) for e in json.load(open("auto-heal-plan.json"))["eligible"]]')
           healed_targets=()
@@ -544,8 +544,8 @@ jobs:
               # Native builders archive HEAD and require a clean tracked worktree; commit locally before building.
               git add packaging/
               new_rev_msg="$(python3 scripts/package-assets.py revision "${target}")"
-              GIT_AUTHOR_NAME="vinnavannewton" GIT_AUTHOR_EMAIL="vinnavannewton@proton.me" \
-              GIT_COMMITTER_NAME="vinnavannewton" GIT_COMMITTER_EMAIL="vinnavannewton@proton.me" \
+              GIT_AUTHOR_NAME="vinnavannewton" GIT_AUTHOR_EMAIL="me@vinnavan.com" \
+              GIT_COMMITTER_NAME="vinnavannewton" GIT_COMMITTER_EMAIL="me@vinnavan.com" \
                 git commit -m "Bump ${target} package revision to ${version}-${new_rev_msg} (auto-heal)"
               created_commit=true
             fi

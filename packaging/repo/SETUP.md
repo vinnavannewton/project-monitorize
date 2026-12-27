@@ -39,7 +39,7 @@ gpg --batch --generate-key <<'EOF'
 Key-Type: RSA
 Key-Length: 4096
 Name-Real: Monitorize Package Repository
-Name-Email: vinnavannewton@proton.me
+Name-Email: me@vinnavan.com
 Expire-Date: 0
 %commit
 EOF

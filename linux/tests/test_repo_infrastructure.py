@@ -551,7 +551,7 @@ class RepoWorkflowsContractTest(unittest.TestCase):
         self.assertIn("monitorize-autoheal-", wf)
         self.assertIn("-f \"include_flatpak=false\"", wf)
         self.assertIn("scripts/compat-auto-heal.py", wf)
-        self.assertIn("vinnavannewton@proton.me", wf)
+        self.assertIn("me@vinnavan.com", wf)
 
     def test_readme_has_no_flathub_coming_soon_and_no_live_repo_links(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
