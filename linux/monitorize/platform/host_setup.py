@@ -91,7 +91,7 @@ def _setup_arguments(command, error):
 
 
 def _run_flatpak_authorized(command, *, text=True, capture_output=True, check=False):
-    """Run a Flatpak host pkexec command using the terminal agent when a TTY is available."""
+    """Run a Flatpak host pkexec command via a host PTY + pkttyagent relay when a TTY is available."""
     try:
         terminal = open('/dev/tty', 'r+b', buffering=0)
     except OSError:
@@ -104,10 +104,17 @@ def _run_flatpak_authorized(command, *, text=True, capture_output=True, check=Fa
         except Exception:
             attributes = None
         try:
-            tty_command = [arg for arg in command if arg != '--disable-internal-agent']
-            if '--host' in tty_command and '--watch-bus' not in tty_command:
-                idx = tty_command.index('--host') + 1
-                tty_command.insert(idx, '--watch-bus')
+            from monitorize.platform.flatpak_remote_login import _boot_bundle_entry, host_command
+            entry = _boot_bundle_entry()
+            pkexec_idx = next((i for i, tok in enumerate(command) if os.path.basename(tok) == 'pkexec'), None)
+            if entry and pkexec_idx is not None:
+                relay_args = [tok for tok in command[pkexec_idx + 1:] if tok != '--disable-internal-agent']
+                tty_command = [*host_command(), '--watch-bus', '/usr/bin/python3', '-I', entry, 'setup-relay', *relay_args]
+            else:
+                tty_command = [arg for arg in command if arg != '--disable-internal-agent']
+                if '--host' in tty_command and '--watch-bus' not in tty_command:
+                    idx = tty_command.index('--host') + 1
+                    tty_command.insert(idx, '--watch-bus')
             return subprocess.run(tty_command, stdin=terminal, text=text,
                                   capture_output=capture_output, check=check)
         finally:

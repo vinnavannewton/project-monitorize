@@ -187,6 +187,21 @@ def install(assets, uid, *, desktop_backend='compositor', configure_input=None):
             return dict(result, action=action)
 
 
+def _validated_relay_command(arguments):
+    """Allow only Monitorize's fixed host setup helper or VKMS authorization helper."""
+    if not arguments:
+        raise ValueError('A setup relay target is required.')
+    host_script = str(ASSETS / 'monitorize-flatpak-host-setup')
+    vkms_helper = '/usr/libexec/monitorize-vkms/monitorize-vkms-authorization'
+    if (len(arguments) >= 4
+            and arguments[:3] == ['/usr/bin/python3', '-I', host_script]
+            and '--assets-dir' in arguments):
+        return ['/usr/bin/pkexec', *arguments]
+    if len(arguments) == 2 and arguments[0] == vkms_helper and arguments[1] in ('enable', 'disable'):
+        return ['/usr/bin/pkexec', *arguments]
+    raise ValueError('Unsupported Flatpak terminal relay command.')
+
+
 def main():
     if os.geteuid() == 0:
         raise PermissionError('Use the authorized Monitorize host setup for installation.')
@@ -200,6 +215,11 @@ def main():
     if len(sys.argv) == 5 and sys.argv[1] == 'setup-controller':
         from monitorize.remote_login.controller import dispatch
         return dispatch(*sys.argv[2:])
+    if len(sys.argv) >= 3 and sys.argv[1] == 'setup-relay':
+        if not os.isatty(0):
+            raise RuntimeError('Run Flatpak terminal authorization from an interactive terminal.')
+        from monitorize.remote_login.terminal import _relay
+        return _relay(_validated_relay_command(sys.argv[2:]))
     raise ValueError('Unsupported bundled Remote Login command.')
 
 

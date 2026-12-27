@@ -91,7 +91,7 @@ class BundledBootInstallTests(unittest.TestCase):
         installer.rollback.assert_not_called()
 
     def test_flatpak_cli_tty_polkit_and_vkms_authorization(self):
-        from monitorize.platform import host_setup, system_setup
+        from monitorize.platform import flatpak_remote_login, host_setup, system_setup
 
         recorded = []
         fake_tty = Mock()
@@ -105,6 +105,8 @@ class BundledBootInstallTests(unittest.TestCase):
 
         with (
             patch('builtins.open', return_value=fake_tty),
+            patch.object(flatpak_remote_login, '_boot_bundle_entry', return_value='/host/app/remote-login-bootstrap.py'),
+            patch.object(flatpak_remote_login, 'host_command', return_value=['/usr/bin/flatpak-spawn', '--host', '--directory=/']),
             patch('monitorize.platform.host_setup.subprocess.run', side_effect=fake_run),
             patch.object(system_setup, '_is_flatpak', return_value=True),
             patch.object(system_setup, 'vkms_authorization_command', return_value=(
@@ -118,4 +120,18 @@ class BundledBootInstallTests(unittest.TestCase):
         cmd, kwargs = recorded[0]
         self.assertNotIn('--disable-internal-agent', cmd)
         self.assertIn('--watch-bus', cmd)
+        self.assertIn('setup-relay', cmd)
+        self.assertIn('/usr/libexec/monitorize-vkms/monitorize-vkms-authorization', cmd)
         self.assertIs(kwargs['stdin'], fake_tty)
+
+    def test_bootstrap_relay_validates_only_fixed_helpers(self):
+        spec = importlib.util.spec_from_file_location('test_bootstrap_relay', ROOT / 'packaging/flatpak/remote-login-bootstrap.py')
+        bootstrap = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bootstrap)
+        host_script = str(bootstrap.ASSETS / 'monitorize-flatpak-host-setup')
+        cmd = bootstrap._validated_relay_command(['/usr/bin/python3', '-I', host_script, '--assets-dir', str(bootstrap.ASSETS), '--kms-bridge'])
+        self.assertEqual(cmd[0], '/usr/bin/pkexec')
+        cmd2 = bootstrap._validated_relay_command(['/usr/libexec/monitorize-vkms/monitorize-vkms-authorization', 'enable'])
+        self.assertEqual(cmd2, ['/usr/bin/pkexec', '/usr/libexec/monitorize-vkms/monitorize-vkms-authorization', 'enable'])
+        with self.assertRaises(ValueError):
+            bootstrap._validated_relay_command(['/bin/sh', '-c', 'id'])
