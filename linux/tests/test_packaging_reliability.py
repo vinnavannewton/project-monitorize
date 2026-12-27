@@ -225,14 +225,6 @@ class CompatReportingAndObsValidationTest(unittest.TestCase):
             self.assertIn("libboost_log.so.1.92.0 not found", text)
             self.assertIn("do **not** replace GPU", text)
 
-    def test_obs_validate_script_passes_without_credentials(self) -> None:
-        proc = subprocess.run(
-            [str(ROOT / "packaging/obs/validate.sh")],
-            cwd=ROOT, text=True, capture_output=True, check=False,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("All OBS preparation and validation checks passed.", proc.stdout)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -9,8 +9,6 @@
     <a href="https://github.com/vinnavannewton/project-monitorize/releases"><img src="https://img.shields.io/github/downloads/vinnavannewton/project-monitorize/total?label=Downloads" alt="Total release asset downloads" /></a>
   </p>
   <p>
-    <a href="#installation"><img src="assets/obs-available.svg" alt="Get it on Open Build Service" width="220" /></a>
-    &nbsp;
     <img src="assets/flathub-coming-soon.svg" alt="Flathub — Coming Soon" width="220" />
   </p>
 </div>
@@ -175,8 +173,6 @@ Requires [Monitorize VKMS](https://github.com/vinnavannewton/monitorize-vkms).
 | Other login managers           | Unsupported                 |
 
 ## Installation
-
-Recommended: install via [Open Build Service (OBS)](https://build.opensuse.org/project/show/home:vinnavan:monitorize) for automatic package updates (see Method 1 in each distro guide below).
 
 - [Fedora](https://github.com/vinnavannewton/project-monitorize/wiki/Fedora-installation)
 - [Arch Linux](https://github.com/vinnavannewton/project-monitorize/wiki/Arch-installation)
