@@ -1,0 +1,62 @@
+name: Update Combined Download Stats
+
+on:
+  schedule:
+    - cron: "15 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-download-stats
+  cancel-in-progress: false
+
+jobs:
+  update-stats:
+    name: Update combined download stats badge
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main (scripts)
+        uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: Checkout or initialize orphan stats branch
+        run: |
+          mkdir -p stats-branch
+          cd stats-branch
+          git init
+          git config user.name "vinnavannewton"
+          git config user.email "me@vinnavan.com"
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git ls-remote --exit-code --heads origin stats >/dev/null 2>&1; then
+            git fetch --depth=1 origin stats
+            git checkout -B stats FETCH_HEAD
+          else
+            git checkout --orphan stats
+          fi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Aggregate GitHub Releases + repo.vinnavan.com downloads
+        run: |
+          python3 repo/scripts/update-download-stats.py \
+            --state-file stats-branch/state.json \
+            --out-dir stats-branch
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ANALYTICS_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN }}
+
+      - name: Push updated stats branch if changed
+        run: |
+          cd stats-branch
+          git add downloads.json breakdown.json state.json
+          if git diff --cached --quiet; then
+            echo "No download count changes."
+            exit 0
+          fi
+          git commit -m "chore(stats): update combined download counts"
+          git push origin HEAD:refs/heads/stats
