@@ -339,6 +339,7 @@ def execute_publish(
     no_delete: bool = False,
     no_purge: bool = False,
     force_mutable: bool = False,
+    purge_packages: bool = False,
     preserve_prefixes: Iterable[str] | None = None,
     transfer_cfg=None,
 ) -> tuple[list[UploadItem], list[UploadItem], list[str]]:
@@ -413,9 +414,24 @@ def execute_publish(
             if errors:
                 raise RuntimeError(f"R2 delete_objects reported {len(errors)} error(s): {errors[:5]}")
 
-    # Phase 4: Purge only updated mutable metadata URLs at Cloudflare edge
+    # Phase 4: Purge updated mutable metadata URLs + any overwritten immutable URLs at Cloudflare edge
     if not no_purge:
-        purge_cloudflare_cache(config["base_url"], mut)
+        overwritten_imm = [item for item in imm if item.rel_path in remote_etags]
+        extra_purge: list[UploadItem] = []
+        if purge_packages:
+            for path in sorted(repo_dir.rglob("*")):
+                if path.is_file() and path.name.endswith((".rpm", ".deb", ".pkg.tar.zst", ".pkg.tar.zst.sig")):
+                    rel = path.relative_to(repo_dir).as_posix()
+                    extra_purge.append(
+                        UploadItem(rel, path, "immutable", config["cache_control"]["immutable"], "application/octet-stream", "", 0)
+                    )
+        seen_paths: set[str] = set()
+        purge_items: list[UploadItem] = []
+        for item in (*mut, *overwritten_imm, *extra_purge):
+            if item.rel_path not in seen_paths:
+                seen_paths.add(item.rel_path)
+                purge_items.append(item)
+        purge_cloudflare_cache(config["base_url"], purge_items)
 
     print(f"==> Atomic publish to {config['base_url']} complete.")
     return imm, mut, dels
@@ -444,6 +460,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pub.add_argument("--dry-run", action="store_true", help="Compute and print publish plan without touching R2")
     p_pub.add_argument("--no-delete", action="store_true", help="Do not delete obsolete remote files")
     p_pub.add_argument("--no-purge", action="store_true", help="Skip Cloudflare cache purge API call")
+    p_pub.add_argument("--purge-packages", action="store_true", help="Also purge cached package URLs (.rpm/.deb/.pkg.tar.zst/.sig) on Cloudflare edge")
     p_pub.add_argument("--force-mutable", action="store_true", help="Re-upload mutable files even if ETag matches")
     p_pub.add_argument(
         "--preserve-prefix",
@@ -508,6 +525,7 @@ def main(argv: list[str] | None = None) -> int:
         no_delete=args.no_delete,
         no_purge=args.no_purge,
         force_mutable=args.force_mutable,
+        purge_packages=args.purge_packages,
         preserve_prefixes=args.preserve_prefix or None,
         transfer_cfg=transfer_cfg,
     )

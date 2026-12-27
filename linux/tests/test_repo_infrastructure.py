@@ -113,6 +113,7 @@ class RepoConfigAndHelpersTest(unittest.TestCase):
             incoming = root / "incoming"
             incoming.mkdir()
             (incoming / "monitorize-0.42-2-fedora-45-x86_64.rpm").write_bytes(b"v42r2")
+            (incoming / "monitorize-0.42-fedora-45-x86_64.rpm").write_bytes(b"unsigned-copy")
             (incoming / "monitorize-0.42-fedora-44-x86_64.rpm").write_bytes(b"wrong-distro")
             (incoming / "monitorize-vkms-1.6-1-fedora.noarch.rpm").write_bytes(b"vkms16")
             (incoming / "monitorize-vkms-1.6-1-opensuse-tumbleweed.noarch.rpm").write_bytes(b"wrong-vkms")
@@ -124,6 +125,8 @@ class RepoConfigAndHelpersTest(unittest.TestCase):
                 existing,
                 keep_versions=2,
             )
+            by_name = {p.name: p for p in selected}
+            self.assertEqual(by_name["monitorize-0.42-fedora-45-x86_64.rpm"].read_bytes(), b"v42")
             self.assertEqual(
                 [p.name for p in selected],
                 [

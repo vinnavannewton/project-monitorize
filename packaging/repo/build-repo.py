@@ -113,10 +113,11 @@ def prune_package_files(files: Iterable[Path], keep_versions: int) -> list[Path]
         grouped.setdefault(package_family_key(path.name), []).append(path)
     kept: list[Path] = []
     for family, items in sorted(grouped.items()):
-        # Deduplicate by filename (newest source wins if duplicates exist)
+        # Deduplicate by filename (first source wins so already-signed existing pool
+        # packages are preserved instead of overwritten by unsigned release copies).
         by_name: dict[str, Path] = {}
         for item in items:
-            by_name[item.name] = item
+            by_name.setdefault(item.name, item)
         ordered = sorted(by_name.values(), key=lambda p: natural_version_key(p.name))
         kept.extend(ordered[-keep_versions:])
     return kept
@@ -213,6 +214,22 @@ def paths_overlap(a: Path, b: Path) -> bool:
     return ra == rb or ra in rb.parents or rb in ra.parents
 
 
+def gpg_verify_detached(gnupghome: Path, fingerprint: str, sig: Path, target: Path) -> bool:
+    """Return True if detached signature `sig` validly verifies `target` using `fingerprint`."""
+    if not sig.is_file():
+        return False
+    proc = subprocess.run(
+        ["gpg", "--batch", "--status-fd", "1", "--verify", str(sig), str(target)],
+        env=gpg_env(gnupghome),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return False
+    return f"VALIDSIG {fingerprint}" in proc.stdout or f"GOODSIG " in proc.stdout
+
+
 def build_pacman_repo(
     target_cfg: dict,
     pkg_files: list[Path],
@@ -234,7 +251,11 @@ def build_pacman_repo(
         dest = repo_dir / pkg.name
         shutil.copy2(pkg, dest)
         sig = repo_dir / f"{pkg.name}.sig"
-        gpg_sign_file(gnupghome, fingerprint, passphrase, dest, sig, armor=False)
+        existing_sig = pkg.with_name(f"{pkg.name}.sig")
+        if gpg_verify_detached(gnupghome, fingerprint, existing_sig, dest):
+            shutil.copy2(existing_sig, sig)
+        else:
+            gpg_sign_file(gnupghome, fingerprint, passphrase, dest, sig, armor=False)
         staged_pkgs.append(dest)
 
     used_host_repo_add = False
@@ -392,6 +413,9 @@ else
     gpg --batch --import /keys/signing.key
     GPG_SIGN_EXTRA="--batch --pinentry-mode loopback"
 fi
+gpg --batch --armor --export "{fingerprint}" > /tmp/pub.asc
+rpm --import /tmp/pub.asc
+KEYID_LOWER="$(printf '%s' "{fingerprint}" | tail -c 16 | tr 'A-F' 'a-f')"
 cat > /root/.rpmmacros <<EOF
 %_signature gpg
 %_gpg_path /tmp/gnupg
@@ -427,7 +451,14 @@ for name in names:
     seen[nevra] = p
 PYDEDUP
     for rpm in "$repo"/packages/*.rpm; do
-        rpmsign --addsign "$rpm"
+        # Preserve existing valid signatures from our key so published RPM bytes stay immutable
+        # and never mismatch Cloudflare's immutable edge cache.
+        sig_info="$(rpm -qp --qf '%{{SIGPGP:pgpsig}}\\n%{{SIGGPG:pgpsig}}\\n' "$rpm" 2>/dev/null || true)"
+        if rpm -K "$rpm" >/dev/null 2>&1 && printf '%s' "$sig_info" | grep -qi "$KEYID_LOWER"; then
+            echo "    Preserving existing valid signature on $(basename "$rpm")"
+        else
+            rpmsign --addsign "$rpm"
+        fi
     done
     createrepo_c --no-database "$repo"
     if [[ -s /keys/passphrase ]]; then

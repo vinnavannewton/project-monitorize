@@ -41,6 +41,11 @@ on:
         required: false
         default: false
         type: boolean
+      purge_packages:
+        description: "Also purge cached package URLs (.rpm/.deb/.pkg.tar.zst/.sig) from Cloudflare edge"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -310,9 +315,13 @@ jobs:
           CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           PRESERVE_PREFIXES: ${{ steps.mode.outputs.preserve_prefixes }}
+          PURGE_PACKAGES: ${{ inputs.purge_packages == true }}
         run: |
           set -euo pipefail
           pub_args=(publish --repo-dir "${RUNNER_TEMP}/built-repo")
+          if [[ "${PURGE_PACKAGES}" == "true" ]]; then
+            pub_args+=(--purge-packages)
+          fi
           if [[ -n "${PRESERVE_PREFIXES}" ]]; then
             IFS=',' read -r -a pref_arr <<< "${PRESERVE_PREFIXES}"
             for pref in "${pref_arr[@]}"; do
