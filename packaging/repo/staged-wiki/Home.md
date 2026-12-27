@@ -6,7 +6,7 @@ Welcome to the project-monitorize wiki!
 - [[Arch-installation]]
 - [[Ubuntu-installation]]
 - [[openSUSE-Tumbleweed-installation]]
-- [[Flatpak-installation]]
+- [Immutable / Other Distros (Flatpak)](Immutable-and-Other-Distros-installation)
 - [[Nix-installation]]
 
 ## Documentation
