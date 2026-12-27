@@ -360,6 +360,9 @@ fi
 %{_modulesloaddir}/monitorize.conf
 
 %changelog
+* Sun Dec 27 2026 Monitorize contributors <noreply@example.com> - 0.42-0
+- Package revision 2: Rebuild with static Boost after openSUSE Tumbleweed Boost 1.93 upgrade
+
 * Tue Dec 08 2026 Monitorize contributors <noreply@example.com> - 0.42-0
 - Release Monitorize 0.42.
 

@@ -17,7 +17,7 @@
       "obs_coordination": "GitHub releases use <rev>.fc44; OBS uses <rev>.<CI_CNT>.<B_CNT>.fc44."
     },
     "tumbleweed": {
-      "revision": 1,
+      "revision": 2,
       "native_scheme": "obs-auto-release",
       "obs_coordination": "Spec keeps Release: 0 for OBS <CI_CNT>.<B_CNT>; GitHub revisioned rebuilds encode -<rev> in artifact filename."
     },
