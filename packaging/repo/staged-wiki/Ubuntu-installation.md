@@ -5,7 +5,7 @@ a supported Hyprland session.
 
 ## Index
 
-- [Method 1: Install the DEB (Recommended)](#method-1-install-the-deb-recommended)
+- [Method 1: Install from the Monitorize APT repository (Recommended)](#method-1-install-from-the-monitorize-apt-repository-recommended)
 
 - [Method 2: Install from source](#method-2-install-from-source)
 
@@ -36,7 +36,7 @@ For **Ubuntu 24.04 LTS**:
 sudo curl -fsSL https://repo.vinnavan.com/apt/ubuntu-24.04/monitorize.sources -o /etc/apt/sources.list.d/monitorize.sources
 ```
 
-For **Debian 13 (Trixie)**:
+For **Debian 13 (Trixie)** *(currently provides `monitorize-vkms`; native `monitorize` Debian 13 CD builds are paused)*:
 
 ```bash
 sudo curl -fsSL https://repo.vinnavan.com/apt/debian-13/monitorize.sources -o /etc/apt/sources.list.d/monitorize.sources

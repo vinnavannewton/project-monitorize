@@ -20,6 +20,7 @@ import html
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -205,6 +206,13 @@ def gpg_sign_file(
     run(cmd, env=gpg_env(gnupghome))
 
 
+def paths_overlap(a: Path, b: Path) -> bool:
+    """Return True if a and b are identical or one is an ancestor of the other."""
+    ra = a.resolve()
+    rb = b.resolve()
+    return ra == rb or ra in rb.parents or rb in ra.parents
+
+
 def build_pacman_repo(
     target_cfg: dict,
     pkg_files: list[Path],
@@ -217,9 +225,6 @@ def build_pacman_repo(
     if repo_dir.exists():
         shutil.rmtree(repo_dir)
     repo_dir.mkdir(parents=True, exist_ok=True)
-    if not pkg_files:
-        print(f"==> [arch] No packages staged; skipping pacman repo build.")
-        return
 
     db_name = target_cfg["db_name"]
     print(f"==> [arch] Building signed pacman repo ({len(pkg_files)} package(s)) -> {repo_dir}")
@@ -232,7 +237,8 @@ def build_pacman_repo(
         gpg_sign_file(gnupghome, fingerprint, passphrase, dest, sig, armor=False)
         staged_pkgs.append(dest)
 
-    if shutil.which("repo-add"):
+    used_host_repo_add = False
+    if shutil.which("repo-add") and not passphrase:
         cmd = [
             "repo-add",
             "--sign",
@@ -242,23 +248,21 @@ def build_pacman_repo(
             str(repo_dir / f"{db_name}.db.tar.gz"),
             *[str(p) for p in staged_pkgs],
         ]
-        # Note: repo-add invokes gpg internally; if a passphrase is set, use loopback container path.
-        if not passphrase:
-            run(cmd, env=gpg_env(gnupghome))
-            dereference_symlinks(repo_dir)
-            return
+        run(cmd, env=gpg_env(gnupghome))
+        used_host_repo_add = True
 
-    # Use Arch Linux container so repo-add works identically on Fedora, Ubuntu, and CI runners.
-    with tempfile.TemporaryDirectory(prefix="monitorize-pacman-repo-") as tmp:
-        tmp_path = Path(tmp)
-        sec_key = tmp_path / "signing.key"
-        export_secret_key_for_container(gnupghome, fingerprint, passphrase, sec_key)
-        pass_file = tmp_path / "passphrase"
-        pass_file.write_text(passphrase, encoding="utf-8")
-        pass_file.chmod(0o600)
+    if not used_host_repo_add:
+        # Use Arch Linux container so repo-add works identically on Fedora, Ubuntu, and CI runners.
+        with tempfile.TemporaryDirectory(prefix="monitorize-pacman-repo-") as tmp:
+            tmp_path = Path(tmp)
+            sec_key = tmp_path / "signing.key"
+            export_secret_key_for_container(gnupghome, fingerprint, passphrase, sec_key)
+            pass_file = tmp_path / "passphrase"
+            pass_file.write_text(passphrase, encoding="utf-8")
+            pass_file.chmod(0o600)
 
-        pkg_args = " ".join(f"/repo/{p.name}" for p in staged_pkgs)
-        script = f"""
+            pkg_args = " ".join(shlex.quote(f"/repo/{p.name}") for p in staged_pkgs)
+            script = f"""
 set -euo pipefail
 export GNUPGHOME=/tmp/gnupg
 mkdir -p "$GNUPGHOME" && chmod 700 "$GNUPGHOME"
@@ -283,13 +287,13 @@ fi
 echo "{fingerprint}:6:" | gpg --import-ownertrust
 repo-add --sign --verify --key "{fingerprint}" "/repo/{db_name}.db.tar.gz" {pkg_args}
 """
-        run([
-            "podman", "run", "--rm", "--arch", "amd64", "--security-opt", "label=disable",
-            "--volume", f"{repo_dir}:/repo:Z",
-            "--volume", f"{tmp_path}:/keys:ro,Z",
-            target_cfg["container_image"],
-            "bash", "-c", script,
-        ])
+            run([
+                "podman", "run", "--rm", "--arch", "amd64", "--security-opt", "label=disable",
+                "--volume", f"{repo_dir}:/repo:Z",
+                "--volume", f"{tmp_path}:/keys:ro,Z",
+                target_cfg["container_image"],
+                "bash", "-c", script,
+            ])
 
     dereference_symlinks(repo_dir)
     for required in (
@@ -324,36 +328,39 @@ def render_rpm_repo_file(config: dict, target_name: str, target_cfg: dict) -> st
     return "\n".join(lines) + "\n"
 
 
-def build_rpm_repo(
+def build_rpm_repos_batch(
     config: dict,
-    target_name: str,
-    target_cfg: dict,
-    pkg_files: list[Path],
+    jobs: list[tuple[str, dict, list[Path]]],
     output_root: Path,
     gnupghome: Path,
     fingerprint: str,
     passphrase: str,
 ) -> None:
-    repo_dir = output_root / target_cfg["repo_path"]
-    packages_dir = repo_dir / "packages"
-    if repo_dir.exists():
-        shutil.rmtree(repo_dir)
-    packages_dir.mkdir(parents=True, exist_ok=True)
-
-    # Write the .repo definition file regardless so users/scripts can inspect it.
-    repo_file = output_root / target_cfg["repo_file_path"]
-    repo_file.parent.mkdir(parents=True, exist_ok=True)
-    repo_file.write_text(render_rpm_repo_file(config, target_name, target_cfg), encoding="utf-8")
-
-    if not pkg_files:
-        print(f"==> [{target_name}] No RPMs staged; skipping createrepo_c.")
+    """Sign RPMs and build repodata for one or more RPM targets in a single container run."""
+    if not jobs:
         return
 
-    print(f"==> [{target_name}] Building signed RPM repo ({len(pkg_files)} package(s)) -> {repo_dir}")
-    for pkg in pkg_files:
-        shutil.copy2(pkg, packages_dir / pkg.name)
+    staged_targets: list[tuple[str, Path]] = []
+    for target_name, target_cfg, pkg_files in jobs:
+        repo_dir = output_root / target_cfg["repo_path"]
+        packages_dir = repo_dir / "packages"
+        if repo_dir.exists():
+            shutil.rmtree(repo_dir)
+        packages_dir.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix=f"monitorize-rpm-{target_name}-") as tmp:
+        repo_file = output_root / target_cfg["repo_file_path"]
+        repo_file.parent.mkdir(parents=True, exist_ok=True)
+        repo_file.write_text(render_rpm_repo_file(config, target_name, target_cfg), encoding="utf-8")
+
+        print(f"==> [{target_name}] Building signed RPM repo ({len(pkg_files)} package(s)) -> {repo_dir}")
+        ordered_names: list[str] = []
+        for pkg in pkg_files:
+            shutil.copy2(pkg, packages_dir / pkg.name)
+            ordered_names.append(pkg.name)
+        (repo_dir / ".pkg-order").write_text("\n".join(ordered_names) + ("\n" if ordered_names else ""), encoding="utf-8")
+        staged_targets.append((target_name, repo_dir))
+
+    with tempfile.TemporaryDirectory(prefix="monitorize-rpm-batch-") as tmp:
         tmp_path = Path(tmp)
         sec_key = tmp_path / "signing.key"
         export_secret_key_for_container(gnupghome, fingerprint, passphrase, sec_key)
@@ -361,16 +368,22 @@ def build_rpm_repo(
         pass_file.write_text(passphrase, encoding="utf-8")
         pass_file.chmod(0o600)
 
-        # Always run rpmsign + createrepo_c in a Fedora container (has both rpm-sign and createrepo_c
-        # natively, fast and identical across all hosts & CI runners).
+        rel_dirs = " ".join(
+            shlex.quote(f"/out/{repo_dir.relative_to(output_root).as_posix()}")
+            for _, repo_dir in staged_targets
+        )
+
+        # Run rpmsign + NEVRA dedup + createrepo_c in a single Fedora container invocation
+        # so rpm-sign & createrepo_c are only installed once across all RPM targets.
         script = f"""
 set -euo pipefail
+shopt -s nullglob
 if ! command -v rpmsign >/dev/null 2>&1 || ! command -v createrepo_c >/dev/null 2>&1; then
-    dnf -y install --setopt=install_weak_deps=False rpm-sign createrepo_c gnupg2
+    dnf -y install --setopt=install_weak_deps=False rpm-sign createrepo_c gnupg2 python3
 fi
 export GNUPGHOME=/tmp/gnupg
 mkdir -p "$GNUPGHOME" && chmod 700 "$GNUPGHOME"
-printf 'allow-loopback-pinentry\n' > "$GNUPGHOME/gpg-agent.conf"
+printf 'allow-loopback-pinentry\\n' > "$GNUPGHOME/gpg-agent.conf"
 chmod 600 "$GNUPGHOME/gpg-agent.conf"
 if [[ -s /keys/passphrase ]]; then
     gpg --batch --pinentry-mode loopback --passphrase-file /keys/passphrase --import /keys/signing.key
@@ -386,30 +399,79 @@ cat > /root/.rpmmacros <<EOF
 %_gpg_digest_algo sha256
 %_gpg_sign_cmd_extra_args $GPG_SIGN_EXTRA
 EOF
-for rpm in /repo/packages/*.rpm; do
-    rpmsign --addsign "$rpm"
+for repo in {rel_dirs}; do
+    # Deduplicate RPMs with identical internal NEVRA (e.g. legacy Release: 0 rebuilds), keeping the newest filename.
+    python3 - "$repo" <<'PYDEDUP'
+import subprocess, sys
+from pathlib import Path
+
+repo = Path(sys.argv[1])
+order_file = repo / ".pkg-order"
+pkg_dir = repo / "packages"
+names = [line.strip() for line in order_file.read_text(encoding="utf-8").splitlines() if line.strip()] if order_file.is_file() else []
+if order_file.exists():
+    order_file.unlink()
+seen = {{}}
+for name in names:
+    p = pkg_dir / name
+    if not p.is_file():
+        continue
+    nevra = subprocess.check_output(
+        ["rpm", "-qp", "--nosignature", "--qf", "%{{NAME}}\\t%{{EPOCHNUM}}\\t%{{VERSION}}\\t%{{RELEASE}}\\t%{{ARCH}}", str(p)],
+        text=True,
+    ).strip()
+    if nevra in seen:
+        old = seen[nevra]
+        print(f"    Removing duplicate NEVRA {{nevra}}: {{old.name}} (keeping {{p.name}})")
+        old.unlink(missing_ok=True)
+    seen[nevra] = p
+PYDEDUP
+    for rpm in "$repo"/packages/*.rpm; do
+        rpmsign --addsign "$rpm"
+    done
+    createrepo_c --no-database "$repo"
+    if [[ -s /keys/passphrase ]]; then
+        gpg --batch --yes --pinentry-mode loopback --passphrase-file /keys/passphrase \\
+            --local-user "{fingerprint}" --output "$repo/repodata/repomd.xml.asc" --armor --detach-sign \\
+            "$repo/repodata/repomd.xml"
+    else
+        gpg --batch --yes --pinentry-mode loopback \\
+            --local-user "{fingerprint}" --output "$repo/repodata/repomd.xml.asc" --armor --detach-sign \\
+            "$repo/repodata/repomd.xml"
+    fi
 done
-createrepo_c --no-database /repo
-if [[ -s /keys/passphrase ]]; then
-    gpg --batch --yes --pinentry-mode loopback --passphrase-file /keys/passphrase \
-        --local-user "{fingerprint}" --output /repo/repodata/repomd.xml.asc --armor --detach-sign \
-        /repo/repodata/repomd.xml
-else
-    gpg --batch --yes --pinentry-mode loopback \
-        --local-user "{fingerprint}" --output /repo/repodata/repomd.xml.asc --armor --detach-sign \
-        /repo/repodata/repomd.xml
-fi
 """
         run([
             "podman", "run", "--rm", "--arch", "amd64", "--security-opt", "label=disable",
-            "--volume", f"{repo_dir}:/repo:Z",
+            "--volume", f"{output_root}:/out:Z",
             "--volume", f"{tmp_path}:/keys:ro,Z",
             "registry.fedoraproject.org/fedora:44",
             "bash", "-c", script,
         ])
 
-    if not (repo_dir / "repodata/repomd.xml").is_file() or not (repo_dir / "repodata/repomd.xml.asc").is_file():
-        raise RepoBuildError(f"Missing repodata/repomd.xml(.asc) in {repo_dir}")
+    for _, repo_dir in staged_targets:
+        if not (repo_dir / "repodata/repomd.xml").is_file() or not (repo_dir / "repodata/repomd.xml.asc").is_file():
+            raise RepoBuildError(f"Missing repodata/repomd.xml(.asc) in {repo_dir}")
+
+
+def build_rpm_repo(
+    config: dict,
+    target_name: str,
+    target_cfg: dict,
+    pkg_files: list[Path],
+    output_root: Path,
+    gnupghome: Path,
+    fingerprint: str,
+    passphrase: str,
+) -> None:
+    build_rpm_repos_batch(
+        config,
+        [(target_name, target_cfg, pkg_files)],
+        output_root,
+        gnupghome,
+        fingerprint,
+        passphrase,
+    )
 
 
 def render_apt_sources_file(config: dict, target_cfg: dict) -> str:
@@ -450,10 +512,6 @@ def build_apt_repo(
     sources_file.parent.mkdir(parents=True, exist_ok=True)
     sources_file.write_text(render_apt_sources_file(config, target_cfg), encoding="utf-8")
 
-    if not pkg_files:
-        print(f"==> [{target_name}] No DEBs staged; skipping apt-ftparchive.")
-        return
-
     print(f"==> [{target_name}] Building signed APT repo ({len(pkg_files)} package(s), suite={codename}) -> {repo_dir}")
     for pkg in pkg_files:
         shutil.copy2(pkg, pool_dir / pkg.name)
@@ -489,7 +547,7 @@ apt-ftparchive \
         # Run natively on Ubuntu GitHub Actions runners (fast!)
         run([
             "bash", "-c",
-            script.replace("cd /repo", f"cd '{repo_dir}'"),
+            script.replace("cd /repo", f"cd {shlex.quote(str(repo_dir))}"),
         ])
     else:
         run([
@@ -578,60 +636,68 @@ def build_flatpak_repo(
     with tempfile.TemporaryDirectory(prefix="monitorize-flatpak-gpg-") as tmp:
         tmp_path = Path(tmp)
         effective_gnupghome = gnupghome
-        if passphrase:
-            effective_gnupghome = tmp_path / "gnupg"
-            shutil.copytree(gnupghome, effective_gnupghome, ignore=shutil.ignore_patterns("S.*"))
-            effective_gnupghome.chmod(0o700)
-            pass_file = tmp_path / "passphrase"
-            pass_file.write_text(passphrase, encoding="utf-8")
-            pass_file.chmod(0o600)
-            gpg_conf = effective_gnupghome / "gpg.conf"
-            existing_conf = gpg_conf.read_text(encoding="utf-8") if gpg_conf.exists() else ""
-            gpg_conf.write_text(
-                existing_conf.rstrip() + f"\nbatch\nyes\npinentry-mode loopback\npassphrase-file {pass_file}\n",
-                encoding="utf-8",
-            )
-            gpg_conf.chmod(0o600)
-            gpg_agent_conf = effective_gnupghome / "gpg-agent.conf"
-            existing_agent = gpg_agent_conf.read_text(encoding="utf-8") if gpg_agent_conf.exists() else ""
-            if "allow-loopback-pinentry" not in existing_agent:
-                gpg_agent_conf.write_text(
-                    existing_agent.rstrip() + "\nallow-loopback-pinentry\n",
+        try:
+            if passphrase:
+                effective_gnupghome = tmp_path / "gnupg"
+                shutil.copytree(gnupghome, effective_gnupghome, ignore=shutil.ignore_patterns("S.*"))
+                effective_gnupghome.chmod(0o700)
+                pass_file = tmp_path / "passphrase"
+                pass_file.write_text(passphrase, encoding="utf-8")
+                pass_file.chmod(0o600)
+                gpg_conf = effective_gnupghome / "gpg.conf"
+                existing_conf = gpg_conf.read_text(encoding="utf-8") if gpg_conf.exists() else ""
+                gpg_conf.write_text(
+                    existing_conf.rstrip() + f"\nbatch\nyes\npinentry-mode loopback\npassphrase-file {pass_file}\n",
                     encoding="utf-8",
                 )
-                gpg_agent_conf.chmod(0o600)
-            gpg_bin = shutil.which("gpg") or "/usr/bin/gpg"
-            wrapper = tmp_path / "gpg"
-            wrapper.write_text(
-                f"#!/usr/bin/env bash\nexec {gpg_bin} --batch --yes --pinentry-mode loopback --passphrase-file '{pass_file}' \"$@\"\n",
-                encoding="utf-8",
-            )
-            wrapper.chmod(0o755)
-            env["GNUPGHOME"] = str(effective_gnupghome)
-            env["PATH"] = f"{tmp_path}:{env.get('PATH', '')}"
+                gpg_conf.chmod(0o600)
+                gpg_agent_conf = effective_gnupghome / "gpg-agent.conf"
+                existing_agent = gpg_agent_conf.read_text(encoding="utf-8") if gpg_agent_conf.exists() else ""
+                if "allow-loopback-pinentry" not in existing_agent:
+                    gpg_agent_conf.write_text(
+                        existing_agent.rstrip() + "\nallow-loopback-pinentry\n",
+                        encoding="utf-8",
+                    )
+                    gpg_agent_conf.chmod(0o600)
+                gpg_bin = shutil.which("gpg") or "/usr/bin/gpg"
+                wrapper = tmp_path / "gpg"
+                wrapper.write_text(
+                    f"#!/usr/bin/env bash\nexec {gpg_bin} --batch --yes --pinentry-mode loopback --passphrase-file {shlex.quote(str(pass_file))} \"$@\"\n",
+                    encoding="utf-8",
+                )
+                wrapper.chmod(0o755)
+                env["GNUPGHOME"] = str(effective_gnupghome)
+                env["PATH"] = f"{tmp_path}:{env.get('PATH', '')}"
 
-        if flatpak_bundle is not None:
-            print(f"==> [flatpak] Importing signed bundle {flatpak_bundle.name} -> {repo_dir}")
+            if flatpak_bundle is not None:
+                print(f"==> [flatpak] Importing signed bundle {flatpak_bundle.name} -> {repo_dir}")
+                run([
+                    "flatpak", "build-import-bundle",
+                    "--update-appstream",
+                    f"--gpg-homedir={effective_gnupghome}",
+                    f"--gpg-sign={fingerprint}",
+                    str(repo_dir),
+                    str(flatpak_bundle),
+                ], env=env)
+
+            print(f"==> [flatpak] Updating OSTree summary & static deltas -> {repo_dir}")
             run([
-                "flatpak", "build-import-bundle",
-                "--update-appstream",
+                "flatpak", "build-update-repo",
+                f"--title={config['title']}",
                 f"--gpg-homedir={effective_gnupghome}",
                 f"--gpg-sign={fingerprint}",
+                "--generate-static-deltas",
+                "--prune",
+                "--prune-depth=2",
                 str(repo_dir),
-                str(flatpak_bundle),
             ], env=env)
-
-        print(f"==> [flatpak] Updating OSTree summary & static deltas -> {repo_dir}")
-        run([
-            "flatpak", "build-update-repo",
-            f"--title={config['title']}",
-            f"--gpg-homedir={effective_gnupghome}",
-            f"--gpg-sign={fingerprint}",
-            "--generate-static-deltas",
-            "--prune",
-            "--prune-depth=2",
-            str(repo_dir),
-        ], env=env)
+        finally:
+            if passphrase and shutil.which("gpgconf"):
+                subprocess.run(
+                    ["gpgconf", "--homedir", str(effective_gnupghome), "--kill", "gpg-agent"],
+                    check=False,
+                    capture_output=True,
+                )
 
 
 def render_index_html(config: dict, fingerprint: str) -> str:
@@ -773,6 +839,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"==> Signing repository with GPG fingerprint: {fingerprint}")
 
     output_root = args.output_dir.resolve()
+    if args.existing_repo_dir and paths_overlap(args.existing_repo_dir, output_root):
+        raise RepoBuildError(
+            "--existing-repo-dir and --output-dir must be distinct, non-overlapping directories."
+        )
     output_root.mkdir(parents=True, exist_ok=True)
 
     # Preserve untouched targets from existing_repo_dir if building a subset
@@ -820,6 +890,7 @@ def main(argv: list[str] | None = None) -> int:
 
     keep_versions = int(config["retention"]["keep_versions_per_package"])
 
+    rpm_jobs: list[tuple[str, dict, list[Path]]] = []
     for target_name in selected_targets:
         target_cfg = config["targets"][target_name]
         pkgs = collect_target_packages(
@@ -833,11 +904,14 @@ def main(argv: list[str] | None = None) -> int:
         if fmt == "pacman":
             build_pacman_repo(target_cfg, pkgs, output_root, gnupghome, fingerprint, passphrase)
         elif fmt == "rpm":
-            build_rpm_repo(config, target_name, target_cfg, pkgs, output_root, gnupghome, fingerprint, passphrase)
+            rpm_jobs.append((target_name, target_cfg, pkgs))
         elif fmt == "apt":
             build_apt_repo(config, target_name, target_cfg, pkgs, output_root, gnupghome, fingerprint, passphrase)
         else:
             raise RepoBuildError(f"Unsupported repo format: {fmt}")
+
+    if rpm_jobs:
+        build_rpm_repos_batch(config, rpm_jobs, output_root, gnupghome, fingerprint, passphrase)
 
     if not args.skip_flatpak:
         existing_fp = (

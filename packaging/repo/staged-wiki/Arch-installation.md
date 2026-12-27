@@ -2,7 +2,7 @@
 
 ## Index
 
-- [Method 1: Install the package (Recommended)](#method-1-install-the-package-recommended)
+- [Method 1: Install from the Monitorize repository (Recommended)](#method-1-install-from-the-monitorize-repository-recommended)
 
 - [Method 2: Install from source](#method-2-install-from-source)
 
@@ -26,6 +26,7 @@ sudo pacman-key --lsign-key "${FPR}"
 sudo tee -a /etc/pacman.conf >/dev/null <<'EOF'
 
 [monitorize]
+SigLevel = Required DatabaseRequired
 Server = https://repo.vinnavan.com/arch/$arch
 EOF
 ```

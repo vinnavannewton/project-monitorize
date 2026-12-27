@@ -92,11 +92,19 @@ def bump_target(
         spec_rel = "packaging/tumbleweed/monitorize.spec"
         spec_path = root / spec_rel
         spec_text = spec_path.read_text(encoding="utf-8")
+        new_spec, count = re.subn(
+            r"(?m)^(Release:\s+)[0-9]+",
+            rf"\g<1>{new_rev}",
+            spec_text,
+            count=1,
+        )
+        if count != 1:
+            raise RevisionError(f"Could not update Release in {spec_rel}")
         entry = (
-            f"* {now.strftime('%a %b %d %Y')} {MAINTAINER} - {app_version}-0\n"
+            f"* {now.strftime('%a %b %d %Y')} {MAINTAINER} - {app_version}-{new_rev}\n"
             f"- Package revision {new_rev}: {reason}\n\n"
         )
-        spec_path.write_text(spec_text.replace("%changelog\n", "%changelog\n" + entry, 1), encoding="utf-8")
+        spec_path.write_text(new_spec.replace("%changelog\n", "%changelog\n" + entry, 1), encoding="utf-8")
         updated_files.append(spec_rel)
 
         changes_rel = "packaging/tumbleweed/monitorize.changes"

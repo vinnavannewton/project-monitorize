@@ -47,22 +47,26 @@ def recent_revision_timestamps(
 ) -> list[datetime]:
     """Collect UTC timestamps of recent package revision tags/auto-heal commits for target."""
     timestamps: list[datetime] = []
-    # Check git tags matching monitorize-pkg-<target>-v<version>-r*
-    tag_proc = subprocess.run(
-        [
-            "git", "-C", str(repo_root), "for-each-ref",
-            "--format=%(creatordate:unix)",
-            f"refs/tags/monitorize-pkg-{target}-v{version}-r*",
-        ],
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    if tag_proc.returncode == 0:
-        for line in tag_proc.stdout.splitlines():
-            line = line.strip()
-            if line.isdigit():
-                timestamps.append(datetime.fromtimestamp(int(line), tz=timezone.utc))
+    # Check git tags matching manual revision or auto-heal tags for this target
+    for tag_pattern in (
+        f"refs/tags/monitorize-pkg-{target}-v{version}-r*",
+        f"refs/tags/monitorize-autoheal-{target}-v{version}-r*",
+    ):
+        tag_proc = subprocess.run(
+            [
+                "git", "-C", str(repo_root), "for-each-ref",
+                "--format=%(creatordate:unix)",
+                tag_pattern,
+            ],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if tag_proc.returncode == 0:
+            for line in tag_proc.stdout.splitlines():
+                line = line.strip()
+                if line.isdigit():
+                    timestamps.append(datetime.fromtimestamp(int(line), tz=timezone.utc))
 
     # Also check git commits mentioning auto-heal or revision bump for this target
     log_proc = subprocess.run(
@@ -190,9 +194,11 @@ def plan_auto_heal(
 
         current_rev = int(revisions["targets"][build_target]["revision"])
         triggering = sorted({f.get("target", build_target) for f in failures})
-        diagnostics = "; ".join(
-            f"{f.get('target', build_target)}: {f.get('diagnostic', f.get('failed_step', 'ABI failure'))}"
-            for f in failures
+        diagnostics = " ".join(
+            "; ".join(
+                f"{f.get('target', build_target)}: {f.get('diagnostic', f.get('failed_step', 'ABI failure'))}"
+                for f in failures
+            ).split()
         )[:240]
         eligible.append({
             "target": build_target,

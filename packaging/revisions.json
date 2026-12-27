@@ -18,8 +18,8 @@
     },
     "tumbleweed": {
       "revision": 2,
-      "native_scheme": "obs-auto-release",
-      "obs_coordination": "Spec keeps Release: 0 for OBS <CI_CNT>.<B_CNT>; GitHub revisioned rebuilds encode -<rev> in artifact filename."
+      "native_scheme": "rpm-release",
+      "repo_coordination": "Spec bumps Release: <rev> on revision rebuilds so zypper upgrades cleanly from repo.vinnavan.com."
     },
     "debian-trixie": {
       "revision": 1,

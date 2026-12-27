@@ -12,7 +12,7 @@
 
 Name:           monitorize
 Version:        0.42
-Release:        0
+Release:        2
 Summary:        Sunshine-backed virtual displays for Moonlight clients
 License:        GPL-3.0-only
 URL:            https://github.com/vinnavannewton/project-monitorize
@@ -360,7 +360,7 @@ fi
 %{_modulesloaddir}/monitorize.conf
 
 %changelog
-* Sun Dec 27 2026 Monitorize contributors <noreply@example.com> - 0.42-0
+* Sun Dec 27 2026 Monitorize contributors <noreply@example.com> - 0.42-2
 - Package revision 2: Rebuild with static Boost after openSUSE Tumbleweed Boost 1.93 upgrade
 
 * Tue Dec 08 2026 Monitorize contributors <noreply@example.com> - 0.42-0

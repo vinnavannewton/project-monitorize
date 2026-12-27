@@ -14,6 +14,7 @@ Atomic upload order prevents 404s and Hash Sum Mismatch errors during updates:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
 import mimetypes
@@ -24,6 +25,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Iterable
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -128,13 +130,32 @@ def md5_hex(path: Path) -> str:
     return h.hexdigest()
 
 
+def normalize_prefixes(prefixes: Iterable[str] | None) -> tuple[str, ...]:
+    if not prefixes:
+        return ()
+    cleaned: list[str] = []
+    for raw in prefixes:
+        p = raw.lstrip("/")
+        if p and p not in cleaned:
+            cleaned.append(p)
+    return tuple(cleaned)
+
+
+def matches_any_prefix(key: str, prefixes: tuple[str, ...]) -> bool:
+    return any(key.startswith(prefix) for prefix in prefixes)
+
+
 def build_publish_plan(
     repo_dir: Path,
     config: dict,
     remote_etags: dict[str, str] | None = None,
+    *,
+    force_mutable: bool = False,
+    preserve_prefixes: Iterable[str] | None = None,
 ) -> tuple[list[UploadItem], list[UploadItem], list[str]]:
     """Return (immutable_uploads, mutable_uploads, remote_deletes)."""
     remote_etags = remote_etags or {}
+    preserved = normalize_prefixes(preserve_prefixes)
     cc_immutable = config["cache_control"]["immutable"]
     cc_mutable = config["cache_control"]["mutable"]
 
@@ -152,8 +173,8 @@ def build_publish_plan(
         remote_etag = remote_etags.get(rel, "").strip('"')
         immutable = is_immutable_path(rel)
 
-        # Skip unchanged immutable objects to save Class A write operations.
-        if immutable and remote_etag == digest:
+        # Skip unchanged objects to save Class A writes and avoid redundant CDN purges.
+        if remote_etag == digest and (immutable or not force_mutable):
             continue
 
         item = UploadItem(
@@ -171,11 +192,15 @@ def build_publish_plan(
             mutable_uploads.append(item)
 
     mutable_uploads.sort(key=mutable_upload_sort_key)
-    remote_deletes = sorted(k for k in remote_etags if k not in local_keys)
+    remote_deletes = sorted(
+        k
+        for k in remote_etags
+        if k not in local_keys and not matches_any_prefix(k, preserved)
+    )
     return immutable_uploads, mutable_uploads, remote_deletes
 
 
-def make_r2_client():
+def make_r2_client(workers: int = 24):
     try:
         import boto3  # type: ignore
         from botocore.config import Config  # type: ignore
@@ -199,30 +224,66 @@ def make_r2_client():
         aws_access_key_id=access_key,
         aws_secret_access_key=secret_key,
         region_name="auto",
-        config=Config(signature_version="s3v4"),
+        config=Config(
+            signature_version="s3v4",
+            max_pool_connections=max(32, workers + 8),
+            retries={"max_attempts": 5, "mode": "standard"},
+        ),
     )
 
 
-def list_remote_objects(client, bucket: str) -> dict[str, str]:
+def list_remote_objects(
+    client,
+    bucket: str,
+    prefixes: Iterable[str] | None = None,
+) -> dict[str, str]:
     etags: dict[str, str] = {}
     paginator = client.get_paginator("list_objects_v2")
-    for page in paginator.paginate(Bucket=bucket):
-        for obj in page.get("Contents", []):
-            etags[obj["Key"]] = obj.get("ETag", "").strip('"')
+    norm_prefixes = normalize_prefixes(prefixes)
+    if norm_prefixes:
+        for prefix in norm_prefixes:
+            for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+                for obj in page.get("Contents", []):
+                    etags[obj["Key"]] = obj.get("ETag", "").strip('"')
+    else:
+        for page in paginator.paginate(Bucket=bucket):
+            for obj in page.get("Contents", []):
+                etags[obj["Key"]] = obj.get("ETag", "").strip('"')
     return etags
 
 
-def download_existing_state(client, bucket: str, dest_dir: Path) -> int:
-    """Download existing R2 repository state for incremental merging."""
+def download_existing_state(
+    client,
+    bucket: str,
+    dest_dir: Path,
+    *,
+    prefixes: Iterable[str] | None = None,
+    workers: int = 24,
+) -> int:
+    """Download existing R2 repository state concurrently for incremental merging."""
     dest_dir.mkdir(parents=True, exist_ok=True)
-    remote = list_remote_objects(client, bucket)
-    count = 0
-    for key in sorted(remote):
-        target = dest_dir / key
-        target.parent.mkdir(parents=True, exist_ok=True)
-        client.download_file(bucket, key, str(target))
-        count += 1
-    return count
+    remote = list_remote_objects(client, bucket, prefixes=prefixes)
+    keys = sorted(remote)
+    if not keys:
+        return 0
+
+    for key in keys:
+        (dest_dir / key).parent.mkdir(parents=True, exist_ok=True)
+
+    def _download(key: str) -> str:
+        client.download_file(bucket, key, str(dest_dir / key))
+        return key
+
+    max_workers = max(1, min(workers, len(keys)))
+    done = 0
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = [pool.submit(_download, key) for key in keys]
+        for fut in as_completed(futures):
+            fut.result()
+            done += 1
+            if done % 500 == 0 or done == len(keys):
+                print(f"  [pull] Downloaded {done}/{len(keys)} object(s)")
+    return done
 
 
 def purge_cloudflare_cache(base_url: str, mutable_items: list[UploadItem]) -> None:
@@ -255,8 +316,109 @@ def purge_cloudflare_cache(base_url: str, mutable_items: list[UploadItem]) -> No
                 body = json.loads(resp.read().decode("utf-8"))
                 if not body.get("success"):
                     raise RuntimeError(f"Cloudflare purge failed: {body}")
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace").strip()
+            except Exception:
+                pass
+            raise RuntimeError(
+                f"Cloudflare cache purge HTTP {exc.code}: {err_body or exc.reason}"
+            ) from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"Cloudflare cache purge request failed: {exc}") from exc
+
+
+def execute_publish(
+    client,
+    bucket: str,
+    repo_dir: Path,
+    config: dict,
+    *,
+    workers: int = 24,
+    no_delete: bool = False,
+    no_purge: bool = False,
+    force_mutable: bool = False,
+    preserve_prefixes: Iterable[str] | None = None,
+    transfer_cfg=None,
+) -> tuple[list[UploadItem], list[UploadItem], list[str]]:
+    """Run the 4-phase atomic publish against an S3/R2 client."""
+    remote_etags = list_remote_objects(client, bucket)
+    imm, mut, dels = build_publish_plan(
+        repo_dir,
+        config,
+        remote_etags=remote_etags,
+        force_mutable=force_mutable,
+        preserve_prefixes=preserve_prefixes,
+    )
+
+    print(
+        f"==> Publishing to r2://{bucket}: "
+        f"{len(imm)} immutable upload(s), {len(mut)} mutable upload(s), {len(dels)} obsolete delete(s)"
+    )
+
+    def _upload(item: UploadItem) -> UploadItem:
+        kwargs = {
+            "ExtraArgs": {
+                "CacheControl": item.cache_control,
+                "ContentType": item.content_type,
+            }
+        }
+        if transfer_cfg is not None:
+            kwargs["Config"] = transfer_cfg
+        client.upload_file(str(item.local_path), bucket, item.rel_path, **kwargs)
+        return item
+
+    # Phase 1: Immutable versioned packages & OSTree objects FIRST (concurrent)
+    if imm:
+        max_workers = max(1, min(workers, len(imm)))
+        done = 0
+        ostree_done = 0
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = [pool.submit(_upload, item) for item in imm]
+            for fut in as_completed(futures):
+                uploaded = fut.result()
+                done += 1
+                if uploaded.rel_path.startswith(FLATPAK_IMMUTABLE_PREFIXES):
+                    ostree_done += 1
+                    if ostree_done % 250 == 0:
+                        print(f"  [phase 1 / immutable] Uploaded {done}/{len(imm)} blob(s)...")
+                else:
+                    print(f"  [phase 1 / immutable] PUT {uploaded.rel_path} ({uploaded.size} bytes)")
+        print(f"  [phase 1 / immutable] Completed {done}/{len(imm)} upload(s)")
+
+    # Phase 2: Mutable index/metadata files SECOND, strictly ordered by priority tier
+    # (tier 0: secondary indexes -> tier 1: entrypoints -> tier 2: detached signatures).
+    tiers: dict[int, list[UploadItem]] = {}
+    for item in mut:
+        tier = mutable_upload_sort_key(item)[0]
+        tiers.setdefault(tier, []).append(item)
+
+    for tier in sorted(tiers):
+        tier_items = tiers[tier]
+        max_workers = max(1, min(workers, len(tier_items)))
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            futures = [pool.submit(_upload, item) for item in tier_items]
+            for fut in as_completed(futures):
+                uploaded = fut.result()
+                print(f"  [phase 2 / mutable t{tier}] PUT {uploaded.rel_path} ({uploaded.size} bytes)")
+
+    # Phase 3: Prune obsolete files LAST and verify zero partial delete failures
+    if dels and not no_delete:
+        print(f"  [phase 3 / prune]     Deleting {len(dels)} obsolete object(s)")
+        for i in range(0, len(dels), 1000):
+            batch = [{"Key": k} for k in dels[i:i + 1000]]
+            resp = client.delete_objects(Bucket=bucket, Delete={"Objects": batch})
+            errors = (resp or {}).get("Errors") or []
+            if errors:
+                raise RuntimeError(f"R2 delete_objects reported {len(errors)} error(s): {errors[:5]}")
+
+    # Phase 4: Purge only updated mutable metadata URLs at Cloudflare edge
+    if not no_purge:
+        purge_cloudflare_cache(config["base_url"], mut)
+
+    print(f"==> Atomic publish to {config['base_url']} complete.")
+    return imm, mut, dels
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -267,6 +429,13 @@ def main(argv: list[str] | None = None) -> int:
     p_pull.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     p_pull.add_argument("--bucket", default=None)
     p_pull.add_argument("--dest-dir", type=Path, required=True)
+    p_pull.add_argument(
+        "--prefix",
+        action="append",
+        default=[],
+        help="Optional key prefix to pull (repeatable; pulls entire bucket if omitted)",
+    )
+    p_pull.add_argument("--workers", type=int, default=24, help="Concurrent download workers (default: 24)")
 
     p_pub = sub.add_parser("publish", help="Atomically publish a built repository tree to R2")
     p_pub.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -275,14 +444,28 @@ def main(argv: list[str] | None = None) -> int:
     p_pub.add_argument("--dry-run", action="store_true", help="Compute and print publish plan without touching R2")
     p_pub.add_argument("--no-delete", action="store_true", help="Do not delete obsolete remote files")
     p_pub.add_argument("--no-purge", action="store_true", help="Skip Cloudflare cache purge API call")
+    p_pub.add_argument("--force-mutable", action="store_true", help="Re-upload mutable files even if ETag matches")
+    p_pub.add_argument(
+        "--preserve-prefix",
+        action="append",
+        default=[],
+        help="Remote key prefix to preserve from Phase 3 deletion (repeatable; for partial publishes)",
+    )
+    p_pub.add_argument("--workers", type=int, default=24, help="Concurrent upload workers (default: 24)")
 
     args = parser.parse_args(argv)
     config = json.loads(args.config.read_text(encoding="utf-8"))
     bucket = args.bucket or os.environ.get("R2_BUCKET_NAME", "").strip() or config["bucket_name"]
 
     if args.command == "pull":
-        client = make_r2_client()
-        count = download_existing_state(client, bucket, args.dest_dir)
+        client = make_r2_client(workers=args.workers)
+        count = download_existing_state(
+            client,
+            bucket,
+            args.dest_dir,
+            prefixes=args.prefix or None,
+            workers=args.workers,
+        )
         print(f"==> Pulled {count} existing object(s) from r2://{bucket} into {args.dest_dir}")
         return 0
 
@@ -292,72 +475,42 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.dry_run:
-        imm, mut, dels = build_publish_plan(repo_dir, config, remote_etags={})
+        imm, mut, dels = build_publish_plan(
+            repo_dir,
+            config,
+            remote_etags={},
+            force_mutable=args.force_mutable,
+            preserve_prefixes=args.preserve_prefix or None,
+        )
         print(json.dumps({
             "mode": "dry-run",
             "bucket": bucket,
             "base_url": config["base_url"],
+            "preserve_prefixes": list(normalize_prefixes(args.preserve_prefix or None)),
             "phase1_immutable_uploads": [i.rel_path for i in imm],
             "phase2_mutable_uploads": [m.rel_path for m in mut],
             "phase3_remote_deletes": dels,
         }, indent=2))
         return 0
 
-    client = make_r2_client()
-    remote_etags = list_remote_objects(client, bucket)
-    imm, mut, dels = build_publish_plan(repo_dir, config, remote_etags=remote_etags)
-
-    print(
-        f"==> Publishing to r2://{bucket}: "
-        f"{len(imm)} immutable upload(s), {len(mut)} mutable upload(s), {len(dels)} obsolete delete(s)"
-    )
-
+    client = make_r2_client(workers=args.workers)
     from boto3.s3.transfer import TransferConfig  # type: ignore
 
     # Keep single-PUT uploads up to 256 MiB so R2 ETags remain plain MD5 hex digests
-    # and unchanged immutable packages are skipped on subsequent publishes.
+    # and unchanged objects are skipped on subsequent publishes.
     transfer_cfg = TransferConfig(multipart_threshold=256 * 1024 * 1024)
-
-    # Phase 1: Immutable versioned packages & OSTree objects FIRST
-    for item in imm:
-        print(f"  [phase 1 / immutable] PUT {item.rel_path} ({item.size} bytes)")
-        client.upload_file(
-            str(item.local_path),
-            bucket,
-            item.rel_path,
-            ExtraArgs={
-                "CacheControl": item.cache_control,
-                "ContentType": item.content_type,
-            },
-            Config=transfer_cfg,
-        )
-
-    # Phase 2: Mutable index/metadata files SECOND (atomic switch-over)
-    for item in mut:
-        print(f"  [phase 2 / mutable]   PUT {item.rel_path} ({item.size} bytes)")
-        client.upload_file(
-            str(item.local_path),
-            bucket,
-            item.rel_path,
-            ExtraArgs={
-                "CacheControl": item.cache_control,
-                "ContentType": item.content_type,
-            },
-            Config=transfer_cfg,
-        )
-
-    # Phase 3: Prune obsolete files LAST
-    if dels and not args.no_delete:
-        print(f"  [phase 3 / prune]     Deleting {len(dels)} obsolete object(s)")
-        for i in range(0, len(dels), 1000):
-            batch = [{"Key": k} for k in dels[i:i + 1000]]
-            client.delete_objects(Bucket=bucket, Delete={"Objects": batch})
-
-    # Phase 4: Purge only mutable metadata URLs at Cloudflare edge
-    if not args.no_purge:
-        purge_cloudflare_cache(config["base_url"], mut)
-
-    print(f"==> Atomic publish to {config['base_url']} complete.")
+    execute_publish(
+        client,
+        bucket,
+        repo_dir,
+        config,
+        workers=args.workers,
+        no_delete=args.no_delete,
+        no_purge=args.no_purge,
+        force_mutable=args.force_mutable,
+        preserve_prefixes=args.preserve_prefix or None,
+        transfer_cfg=transfer_cfg,
+    )
     return 0
 
 

@@ -75,13 +75,15 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
             apt-utils flatpak gnupg ostree python3-boto3 xz-utils
 
-      - name: Determine live vs. dry-run mode
+      - name: Determine live vs. dry-run mode and sync scope
         id: mode
         env:
           R2_ENABLED_VAR: ${{ vars.MONITORIZE_R2_ENABLED || 'false' }}
           FORCE_DRY_RUN: ${{ inputs.dry_run || false }}
           HAS_GPG_KEY: ${{ secrets.REPO_GPG_PRIVATE_KEY != '' }}
           HAS_R2_CREDS: ${{ secrets.R2_ACCOUNT_ID != '' && secrets.R2_ACCESS_KEY_ID != '' && secrets.R2_SECRET_ACCESS_KEY != '' }}
+          INCLUDE_FLATPAK_EXPR: ${{ github.event_name != 'workflow_dispatch' || inputs.include_flatpak }}
+          SELECTED_TARGETS: ${{ inputs.targets || 'all' }}
         run: |
           set -euo pipefail
           if [[ "${R2_ENABLED_VAR}" == "true" && "${FORCE_DRY_RUN}" != "true" ]]; then
@@ -93,6 +95,53 @@ jobs:
           else
             echo "live_publish=false" >> "${GITHUB_OUTPUT}"
           fi
+
+          if [[ "${INCLUDE_FLATPAK_EXPR}" == "true" ]]; then
+            echo "include_flatpak=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "include_flatpak=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+          python3 - "${SELECTED_TARGETS}" "${INCLUDE_FLATPAK_EXPR}" "${GITHUB_OUTPUT}" <<'PYTHON'
+          import json, sys
+          from pathlib import Path
+
+          raw_targets, inc_fp_raw, gh_out = sys.argv[1], sys.argv[2], sys.argv[3]
+          inc_fp = inc_fp_raw == "true"
+          cfg = json.loads(Path("packaging/repo/config.json").read_text(encoding="utf-8"))
+          all_targets = list(cfg["targets"].keys())
+          if raw_targets.strip() in ("", "all"):
+              selected = all_targets
+          else:
+              selected = [t.strip() for t in raw_targets.split(",") if t.strip()]
+              unknown = [t for t in selected if t not in cfg["targets"]]
+              if unknown:
+                  raise SystemExit(f"Unknown target(s): {', '.join(unknown)}")
+
+          def target_prefix(tcfg: dict) -> str:
+              if "repo_file_path" in tcfg:
+                  return Path(tcfg["repo_file_path"]).parent.as_posix().rstrip("/") + "/"
+              return tcfg["repo_path"].rstrip("/") + "/"
+
+          full_sync = (set(selected) == set(all_targets)) and inc_fp
+          pull_prefixes = []
+          preserve_prefixes = []
+          if not full_sync:
+              for name in all_targets:
+                  pref = target_prefix(cfg["targets"][name])
+                  if name in selected:
+                      pull_prefixes.append(pref)
+                  else:
+                      preserve_prefixes.append(pref)
+              if inc_fp:
+                  pull_prefixes.append("flatpak/")
+              else:
+                  preserve_prefixes.append("flatpak/")
+
+          with Path(gh_out).open("a", encoding="utf-8") as fh:
+              fh.write(f"pull_prefixes={','.join(pull_prefixes)}\n")
+              fh.write(f"preserve_prefixes={','.join(preserve_prefixes)}\n")
+          PYTHON
 
       - name: Prepare GPG signing keyring
         id: gpg
@@ -143,10 +192,18 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME || '' }}
+          PULL_PREFIXES: ${{ steps.mode.outputs.pull_prefixes }}
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/existing-repo"
-          python3 packaging/repo/publish-r2.py pull --dest-dir "${RUNNER_TEMP}/existing-repo"
+          pull_args=(pull --dest-dir "${RUNNER_TEMP}/existing-repo")
+          if [[ -n "${PULL_PREFIXES}" ]]; then
+            IFS=',' read -r -a pref_arr <<< "${PULL_PREFIXES}"
+            for pref in "${pref_arr[@]}"; do
+              [[ -n "${pref}" ]] && pull_args+=(--prefix "${pref}")
+            done
+          fi
+          python3 packaging/repo/publish-r2.py "${pull_args[@]}"
 
       - name: Download release packages and Flatpak bundle
         id: assets
@@ -156,7 +213,7 @@ jobs:
           VKMS_REPO: vinnavannewton/monitorize-vkms
           REQUESTED_MON_TAG: ${{ inputs.monitorize_tag || '' }}
           REQUESTED_VKMS_TAG: ${{ inputs.vkms_tag || '' }}
-          INCLUDE_FLATPAK: ${{ inputs.include_flatpak != false }}
+          INCLUDE_FLATPAK: ${{ steps.mode.outputs.include_flatpak }}
         run: |
           set -euo pipefail
           mkdir -p "${RUNNER_TEMP}/inputs/monitorize" "${RUNNER_TEMP}/inputs/vkms" "${RUNNER_TEMP}/inputs/flatpak"
@@ -221,6 +278,7 @@ jobs:
           REPO_GPG_PASSPHRASE: ${{ steps.mode.outputs.live_publish == 'true' && secrets.REPO_GPG_PASSPHRASE || '' }}
           SELECTED_TARGETS: ${{ inputs.targets || 'all' }}
           FLATPAK_BUNDLE: ${{ steps.assets.outputs.flatpak_bundle }}
+          INCLUDE_FLATPAK: ${{ steps.mode.outputs.include_flatpak }}
           LIVE_PUBLISH: ${{ steps.mode.outputs.live_publish }}
         run: |
           set -euo pipefail
@@ -235,7 +293,9 @@ jobs:
           if [[ "${LIVE_PUBLISH}" == "true" && -d "${RUNNER_TEMP}/existing-repo" ]]; then
             args+=(--existing-repo-dir "${RUNNER_TEMP}/existing-repo")
           fi
-          if [[ -n "${FLATPAK_BUNDLE}" && -f "${FLATPAK_BUNDLE}" ]]; then
+          if [[ "${INCLUDE_FLATPAK}" != "true" ]]; then
+            args+=(--skip-flatpak)
+          elif [[ -n "${FLATPAK_BUNDLE}" && -f "${FLATPAK_BUNDLE}" ]]; then
             args+=(--flatpak-bundle "${FLATPAK_BUNDLE}")
           fi
           python3 packaging/repo/build-repo.py "${args[@]}"
@@ -249,15 +309,32 @@ jobs:
           R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME || '' }}
           CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PRESERVE_PREFIXES: ${{ steps.mode.outputs.preserve_prefixes }}
         run: |
           set -euo pipefail
-          python3 packaging/repo/publish-r2.py publish --repo-dir "${RUNNER_TEMP}/built-repo"
+          pub_args=(publish --repo-dir "${RUNNER_TEMP}/built-repo")
+          if [[ -n "${PRESERVE_PREFIXES}" ]]; then
+            IFS=',' read -r -a pref_arr <<< "${PRESERVE_PREFIXES}"
+            for pref in "${pref_arr[@]}"; do
+              [[ -n "${pref}" ]] && pub_args+=(--preserve-prefix "${pref}")
+            done
+          fi
+          python3 packaging/repo/publish-r2.py "${pub_args[@]}"
 
       - name: Validate publish plan (dry-run)
         if: ${{ steps.mode.outputs.live_publish != 'true' }}
+        env:
+          PRESERVE_PREFIXES: ${{ steps.mode.outputs.preserve_prefixes }}
         run: |
           set -euo pipefail
-          python3 packaging/repo/publish-r2.py publish --repo-dir "${RUNNER_TEMP}/built-repo" --dry-run > "${RUNNER_TEMP}/publish-plan.json"
+          pub_args=(publish --repo-dir "${RUNNER_TEMP}/built-repo" --dry-run)
+          if [[ -n "${PRESERVE_PREFIXES}" ]]; then
+            IFS=',' read -r -a pref_arr <<< "${PRESERVE_PREFIXES}"
+            for pref in "${pref_arr[@]}"; do
+              [[ -n "${pref}" ]] && pub_args+=(--preserve-prefix "${pref}")
+            done
+          fi
+          python3 packaging/repo/publish-r2.py "${pub_args[@]}" > "${RUNNER_TEMP}/publish-plan.json"
           python3 - "${RUNNER_TEMP}/publish-plan.json" "${GITHUB_STEP_SUMMARY}" <<'PYTHON'
           import json, sys
           from pathlib import Path

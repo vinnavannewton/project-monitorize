@@ -81,6 +81,9 @@ gh secret set CLOUDFLARE_API_TOKEN --repo "${REPO}"
 # Enable live publishing (optional: also enable guarded auto-heal)
 gh variable set MONITORIZE_R2_ENABLED --body "true" --repo "${REPO}"
 # Optional — enable guarded auto-heal rebuilds for confirmed ABI failures:
+# (If branch protection rules on `main` block `github-actions[bot]` pushes,
+# also set a fine-grained PAT with Contents + Actions write in `MONITORIZE_AUTO_HEAL_TOKEN`.)
+# gh secret set MONITORIZE_AUTO_HEAL_TOKEN --repo "${REPO}"
 # gh variable set MONITORIZE_AUTO_HEAL_ENABLED --body "true" --repo "${REPO}"
 ```
 

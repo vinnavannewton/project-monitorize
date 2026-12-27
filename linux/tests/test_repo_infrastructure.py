@@ -3,12 +3,20 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
+import os
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -162,6 +170,51 @@ class RepoConfigAndHelpersTest(unittest.TestCase):
         self.assertIn("Branch=master", fp_ref)
         self.assertIn("RuntimeRepo=https://dl.flathub.org/repo/flathub.flatpakrepo", fp_ref)
 
+    def test_paths_overlap_detects_identical_and_nested_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sub = root / "nested"
+            sibling = root / "other"
+            sub.mkdir()
+            sibling.mkdir()
+            self.assertTrue(build_repo.paths_overlap(root, root))
+            self.assertTrue(build_repo.paths_overlap(root, sub))
+            self.assertTrue(build_repo.paths_overlap(sub, root))
+            self.assertFalse(build_repo.paths_overlap(sub, sibling))
+
+    def test_tumbleweed_bump_revision_increments_spec_release_and_changelog(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in (
+                "pyproject.toml",
+                "packaging/revisions.json",
+                "packaging/tumbleweed/monitorize.spec",
+                "packaging/tumbleweed/monitorize.changes",
+            ):
+                dst = root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / rel, dst)
+
+            before_rev = int(json.loads((root / "packaging/revisions.json").read_text())["targets"]["tumbleweed"]["revision"])
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/bump-revision.py"),
+                    "tumbleweed",
+                    "--reason",
+                    "Auto-heal rebuild after ABI change",
+                    "--root",
+                    str(root),
+                ],
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            spec = (root / "packaging/tumbleweed/monitorize.spec").read_text(encoding="utf-8")
+            self.assertRegex(spec, rf"(?m)^Release:\s+{before_rev + 1}$")
+            self.assertIn(f"- 0.42-{before_rev + 1}\n- Package revision {before_rev + 1}: Auto-heal rebuild", spec)
+
 
 class AtomicR2PublishPlanTest(unittest.TestCase):
     def test_classification_ordering_skip_unchanged_and_prune(self) -> None:
@@ -235,6 +288,162 @@ class AtomicR2PublishPlanTest(unittest.TestCase):
             # Obsolete remote file scheduled for Phase 3 delete
             self.assertEqual(dels, ["rpm/fedora-45/x86_64/packages/monitorize-0.39-fedora-45-x86_64.rpm"])
 
+    def test_skips_unchanged_mutable_files_unless_forced_and_respects_preserve_prefix(self) -> None:
+        cfg = build_repo.load_config(ROOT / "packaging/repo/config.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_bytes(b"<html>same</html>")
+            (root / "arch/x86_64").mkdir(parents=True)
+            (root / "arch/x86_64/monitorize.db").write_bytes(b"new-db")
+
+            remote = {
+                "index.html": publish_r2.md5_hex(root / "index.html"),
+                "arch/x86_64/monitorize.db": "old-etag",
+                "arch/x86_64/obsolete.pkg.tar.zst": "deadbeef",
+                "flatpak/repo/objects/ab/123.filez": "keepme",
+                "rpm/fedora-45/monitorize.repo": "keepme2",
+            }
+            imm, mut, dels = publish_r2.build_publish_plan(
+                root,
+                cfg,
+                remote_etags=remote,
+                preserve_prefixes=["flatpak/", "rpm/fedora-45/"],
+            )
+            self.assertEqual(imm, [])
+            self.assertEqual([m.rel_path for m in mut], ["arch/x86_64/monitorize.db"])
+            self.assertEqual(dels, ["arch/x86_64/obsolete.pkg.tar.zst"])
+
+            # force_mutable=True includes unchanged index.html
+            _, mut_forced, _ = publish_r2.build_publish_plan(
+                root, cfg, remote_etags=remote, force_mutable=True, preserve_prefixes=["flatpak/"]
+            )
+            self.assertIn("index.html", [m.rel_path for m in mut_forced])
+
+    def test_execute_publish_orders_phases_tiers_preserves_prefixes_and_detects_delete_errors(self) -> None:
+        cfg = build_repo.load_config(ROOT / "packaging/repo/config.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            files = {
+                "arch/x86_64/monitorize-0.42-2-archlinux-x86_64.pkg.tar.zst": b"pkg",
+                "arch/x86_64/monitorize.db.tar.gz": b"dbtar",
+                "arch/x86_64/monitorize.db": b"db",
+                "arch/x86_64/monitorize.db.sig": b"dbsig",
+            }
+            for rel, payload in files.items():
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(payload)
+
+            events: list[tuple[str, str]] = []
+            lock = threading.Lock()
+
+            class FakePaginator:
+                def __init__(self, objs: dict[str, str]):
+                    self._objs = objs
+
+                def paginate(self, Bucket, Prefix=""):
+                    items = [
+                        {"Key": k, "ETag": f'"{v}"'}
+                        for k, v in sorted(self._objs.items())
+                        if k.startswith(Prefix)
+                    ]
+                    return [{"Contents": items}]
+
+            class FakeS3Client:
+                def __init__(self, objs: dict[str, str], delete_errors=None):
+                    self.objs = dict(objs)
+                    self.delete_errors = delete_errors or []
+
+                def get_paginator(self, name):
+                    assert name == "list_objects_v2"
+                    return FakePaginator(self.objs)
+
+                def upload_file(self, filename, bucket, key, ExtraArgs=None, Config=None):
+                    with lock:
+                        events.append(("put", key))
+                    self.objs[key] = publish_r2.md5_hex(Path(filename))
+
+                def download_file(self, bucket, key, filename):
+                    Path(filename).write_bytes(f"remote:{key}".encode("utf-8"))
+
+                def delete_objects(self, Bucket, Delete):
+                    for obj in Delete["Objects"]:
+                        with lock:
+                            events.append(("del", obj["Key"]))
+                    return {"Errors": list(self.delete_errors)}
+
+            fake = FakeS3Client({
+                "arch/x86_64/old.pkg.tar.zst": "old",
+                "flatpak/repo/summary": "keep-fp",
+            })
+
+            # Test prefix-scoped concurrent pull
+            pull_dir = Path(tmp) / "pulled"
+            pulled = publish_r2.download_existing_state(fake, "monitorize-repo", pull_dir, prefixes=["arch/x86_64/"], workers=4)
+            self.assertEqual(pulled, 1)
+            self.assertTrue((pull_dir / "arch/x86_64/old.pkg.tar.zst").is_file())
+            self.assertFalse((pull_dir / "flatpak/repo/summary").exists())
+
+            # Test atomic phased publish
+            publish_r2.execute_publish(
+                fake,
+                "monitorize-repo",
+                root,
+                cfg,
+                workers=4,
+                no_purge=True,
+                preserve_prefixes=["flatpak/"],
+            )
+            keys_order = [k for _, k in events]
+            self.assertLess(
+                keys_order.index("arch/x86_64/monitorize-0.42-2-archlinux-x86_64.pkg.tar.zst"),
+                keys_order.index("arch/x86_64/monitorize.db.tar.gz"),
+            )
+            self.assertLess(
+                keys_order.index("arch/x86_64/monitorize.db.tar.gz"),
+                keys_order.index("arch/x86_64/monitorize.db"),
+            )
+            self.assertLess(
+                keys_order.index("arch/x86_64/monitorize.db"),
+                keys_order.index("arch/x86_64/monitorize.db.sig"),
+            )
+            self.assertLess(
+                keys_order.index("arch/x86_64/monitorize.db.sig"),
+                keys_order.index("arch/x86_64/old.pkg.tar.zst"),
+            )
+            self.assertNotIn(("del", "flatpak/repo/summary"), events)
+
+            # Test delete_objects partial Errors raises RuntimeError
+            failing = FakeS3Client(
+                {"arch/x86_64/old.pkg.tar.zst": "old"},
+                delete_errors=[{"Key": "arch/x86_64/old.pkg.tar.zst", "Code": "AccessDenied"}],
+            )
+            with self.assertRaisesRegex(RuntimeError, "delete_objects reported 1 error"):
+                publish_r2.execute_publish(failing, "monitorize-repo", root, cfg, workers=2, no_purge=True)
+
+    def test_purge_cloudflare_cache_surfaces_http_error_body(self) -> None:
+        item = publish_r2.UploadItem(
+            rel_path="index.html",
+            local_path=Path("index.html"),
+            phase="mutable",
+            cache_control="public, max-age=300, must-revalidate",
+            content_type="text/html; charset=utf-8",
+            md5_hex="abc",
+            size=10,
+        )
+        err = urllib.error.HTTPError(
+            "https://api.cloudflare.com/client/v4/zones/z/purge_cache",
+            403,
+            "Forbidden",
+            {},
+            io.BytesIO(b'{"success":false,"errors":[{"message":"bad token"}]}'),
+        )
+        with mock.patch.dict(os.environ, {"CLOUDFLARE_ZONE_ID": "zone1", "CLOUDFLARE_API_TOKEN": "tok1"}):
+            with mock.patch("urllib.request.urlopen", side_effect=err):
+                with self.assertRaisesRegex(RuntimeError, "HTTP 403.*bad token"):
+                    publish_r2.purge_cloudflare_cache("https://repo.vinnavan.com", [item])
+
 
 class GuardedAutoHealPolicyTest(unittest.TestCase):
     def _make_result(self, target: str, **overrides) -> dict:
@@ -305,14 +514,29 @@ class GuardedAutoHealPolicyTest(unittest.TestCase):
         self.assertEqual(plan["eligible"], [])
         self.assertIn("does not match current main version", plan["skipped"][0]["reason"])
 
+    def test_sanitizes_newlines_in_diagnostic_for_changelog_safety(self) -> None:
+        now = datetime(2026, 12, 27, 12, 0, tzinfo=timezone.utc)
+        plan = auto_heal.plan_auto_heal(
+            [self._make_result("arch", diagnostic="line1\n  line2\tline3")],
+            repo_root=ROOT,
+            now=now,
+            history_lookup=lambda _r, _t, _v: [],
+        )
+        self.assertEqual(len(plan["eligible"]), 1)
+        self.assertNotIn("\n", plan["eligible"][0]["diagnostic"])
+        self.assertIn("line1 line2 line3", plan["eligible"][0]["diagnostic"])
+
 
 class RepoWorkflowsContractTest(unittest.TestCase):
     def test_repo_publish_workflow_guards_live_r2_and_supports_dry_run(self) -> None:
         wf = (ROOT / ".github/workflows/repo-publish.yml").read_text(encoding="utf-8")
         self.assertIn("MONITORIZE_R2_ENABLED", wf)
         self.assertIn("packaging/repo/build-repo.py", wf)
-        self.assertIn("packaging/repo/publish-r2.py publish", wf)
+        self.assertIn("packaging/repo/publish-r2.py", wf)
         self.assertIn("--dry-run", wf)
+        self.assertIn("github.event_name != 'workflow_dispatch' || inputs.include_flatpak", wf)
+        self.assertIn("--skip-flatpak", wf)
+        self.assertIn("--preserve-prefix", wf)
         self.assertIn("vinnavannewton/monitorize-vkms", wf)
         self.assertIn("flatpak.yml", wf)
 
@@ -323,6 +547,9 @@ class RepoWorkflowsContractTest(unittest.TestCase):
         self.assertIn("--rolling-only", wf)
         self.assertIn("confirmed_abi_failure", wf)
         self.assertIn("MONITORIZE_AUTO_HEAL_ENABLED", wf)
+        self.assertIn("MONITORIZE_AUTO_HEAL_TOKEN", wf)
+        self.assertIn("monitorize-autoheal-", wf)
+        self.assertIn("-f \"include_flatpak=false\"", wf)
         self.assertIn("scripts/compat-auto-heal.py", wf)
         self.assertIn("vinnavannewton@proton.me", wf)
 
@@ -330,6 +557,25 @@ class RepoWorkflowsContractTest(unittest.TestCase):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertNotIn("flathub-coming-soon", readme)
         self.assertNotIn("repo.vinnavan.com", readme)
+
+    def test_staged_wiki_index_anchors_match_headings(self) -> None:
+        def slugify(heading: str) -> str:
+            s = heading.strip().lower()
+            s = re.sub(r"[^\w\s-]", "", s)
+            return re.sub(r"\s+", "-", s)
+
+        staged = ROOT / "packaging/repo/staged-wiki"
+        for name in (
+            "Arch-installation.md",
+            "Fedora-installation.md",
+            "openSUSE-Tumbleweed-installation.md",
+            "Ubuntu-installation.md",
+        ):
+            text = (staged / name).read_text(encoding="utf-8")
+            headings = {slugify(m.group(1)) for m in re.finditer(r"(?m)^#{1,6}[ \t]+(.+)$", text)}
+            for m in re.finditer(r"\[[^\]]+\]\(#([a-z0-9-]+)\)", text):
+                anchor = m.group(1)
+                self.assertIn(anchor, headings, f"Broken anchor #{anchor} in staged-wiki/{name}")
 
 
 if __name__ == "__main__":

@@ -475,7 +475,9 @@ jobs:
     name: Guarded auto-heal rebuild for confirmed ABI failures
     needs: [plan, native-compat, report]
     if: >-
-      always() &&
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.native-compat.result != 'skipped' &&
       vars.MONITORIZE_AUTO_HEAL_ENABLED == 'true' &&
       (github.event_name == 'schedule' || inputs.allow_auto_heal == true)
     runs-on: ubuntu-24.04
@@ -497,6 +499,7 @@ jobs:
           ref: main
           fetch-depth: 0
           submodules: recursive
+          token: ${{ secrets.MONITORIZE_AUTO_HEAL_TOKEN || github.token }}
 
       - name: Download compatibility results
         uses: actions/download-artifact@v4
@@ -515,7 +518,7 @@ jobs:
       - name: Rebuild, smoke-test, and publish healed packages
         if: ${{ steps.policy.outputs.eligible_count != '0' }}
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.MONITORIZE_AUTO_HEAL_TOKEN || github.token }}
           GH_REPO: ${{ github.repository }}
           MONITORIZE_BUILD_JOBS: "2"
           MONITORIZE_RELEASE_COMPRESSION: "1"
@@ -526,23 +529,32 @@ jobs:
 
           mapfile -t targets < <(python3 -c 'import json; [print(e["target"]) for e in json.load(open("auto-heal-plan.json"))["eligible"]]')
           healed_targets=()
+          fedora_spec_bumped=false
 
           for target in "${targets[@]}"; do
             echo "==> [auto-heal] Preparing revision bump for ${target}"
             diag="$(python3 -c 'import json, sys; e=[x for x in json.load(open("auto-heal-plan.json"))["eligible"] if x["target"]==sys.argv[1]][0]; print(e["diagnostic"])' "${target}")"
             version="$(python3 -c 'import json, sys; e=[x for x in json.load(open("auto-heal-plan.json"))["eligible"] if x["target"]==sys.argv[1]][0]; print(e["version"])' "${target}")"
 
-            python3 scripts/bump-revision.py "${target}" --reason "Auto-heal rebuild after confirmed ${target} ABI failure (${diag:0:120})"
+            created_commit=false
+            if [[ ("${target}" == "fedora-44" || "${target}" == "fedora-45") && "${fedora_spec_bumped}" == "true" ]]; then
+              echo "==> [auto-heal] Reusing shared Fedora spec revision already bumped in this run for ${target}"
+            else
+              python3 scripts/bump-revision.py "${target}" --reason "Auto-heal rebuild after confirmed ${target} ABI failure (${diag:0:120})"
+              # Native builders archive HEAD and require a clean tracked worktree; commit locally before building.
+              git add packaging/
+              new_rev_msg="$(python3 scripts/package-assets.py revision "${target}")"
+              GIT_AUTHOR_NAME="vinnavannewton" GIT_AUTHOR_EMAIL="vinnavannewton@proton.me" \
+              GIT_COMMITTER_NAME="vinnavannewton" GIT_COMMITTER_EMAIL="vinnavannewton@proton.me" \
+                git commit -m "Bump ${target} package revision to ${version}-${new_rev_msg} (auto-heal)"
+              created_commit=true
+            fi
+
             new_rev="$(python3 scripts/package-assets.py revision "${target}")"
             asset_name="$(python3 scripts/package-assets.py name "${target}" "${version}" --revision "${new_rev}" --include-revision)"
             release_tag="monitorize-v${version}"
-            pkg_tag="monitorize-pkg-${target}-v${version}-r${new_rev}"
-
-            # Native builders archive HEAD and require a clean tracked worktree; commit locally before building.
-            git add packaging/
-            GIT_AUTHOR_NAME="vinnavannewton" GIT_AUTHOR_EMAIL="vinnavannewton@proton.me" \
-            GIT_COMMITTER_NAME="vinnavannewton" GIT_COMMITTER_EMAIL="vinnavannewton@proton.me" \
-              git commit -m "Bump ${target} package revision to ${version}-${new_rev} (auto-heal)"
+            # Distinct prefix from monitorize-pkg-* so pushing with a PAT never double-triggers desktop-package-revision.yml.
+            pkg_tag="monitorize-autoheal-${target}-v${version}-r${new_rev}"
 
             build_ok=true
             case "${target}" in
@@ -558,7 +570,9 @@ jobs:
 
             if [[ "${build_ok}" != "true" ]]; then
               echo "::error::[auto-heal] Rebuild/smoke-test failed for ${target}; reverting local commit without publishing." >&2
-              git reset --hard HEAD~1
+              if [[ "${created_commit}" == "true" ]]; then
+                git reset --hard HEAD~1
+              fi
               continue
             fi
 
@@ -570,12 +584,19 @@ jobs:
             # Never overwrite an existing release asset
             if gh release view "${release_tag}" --repo "${GH_REPO}" --json assets | grep -Fq "\"name\":\"${asset_name}\""; then
               echo "::error::[auto-heal] Asset ${asset_name} already exists on ${release_tag}; skipping upload." >&2
-              git reset --hard HEAD~1
+              if [[ "${created_commit}" == "true" ]]; then
+                git reset --hard HEAD~1
+              fi
               continue
             fi
 
+            if [[ "${created_commit}" == "true" ]]; then
+              git push origin HEAD:main
+              if [[ "${target}" == "fedora-44" || "${target}" == "fedora-45" ]]; then
+                fedora_spec_bumped=true
+              fi
+            fi
             git tag -a "${pkg_tag}" -m "Auto-heal package revision ${target} ${version}-${new_rev}"
-            git push origin HEAD:main
             git push origin "${pkg_tag}"
             gh release upload "${release_tag}" "healed-assets/${asset_name}" --repo "${GH_REPO}"
             healed_targets+=("${target}")
@@ -584,5 +605,5 @@ jobs:
           if (( ${#healed_targets[@]} > 0 )); then
             joined="$(IFS=,; echo "${healed_targets[*]}")"
             echo "==> [auto-heal] Triggering repo-publish.yml for healed targets: ${joined}"
-            gh workflow run repo-publish.yml --repo "${GH_REPO}" -f "targets=${joined}" || true
+            gh workflow run repo-publish.yml --repo "${GH_REPO}" -f "targets=${joined}" -f "include_flatpak=false" || true
           fi

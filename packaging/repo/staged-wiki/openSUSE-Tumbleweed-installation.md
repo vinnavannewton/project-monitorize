@@ -2,7 +2,7 @@
 
 ## Index
 
-- [Method 1: Install the RPM (Recommended)](#method-1-install-the-rpm-recommended)
+- [Method 1: Install from the Monitorize repository (Recommended)](#method-1-install-from-the-monitorize-repository-recommended)
 
 - [Method 2: Install from source](#method-2-install-from-source)
 
