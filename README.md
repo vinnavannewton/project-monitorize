@@ -175,7 +175,6 @@ Requires [Monitorize VKMS](https://github.com/vinnavannewton/monitorize-vkms).
 - [Arch Linux](https://github.com/vinnavannewton/project-monitorize/wiki/Arch-installation)
 - [Ubuntu](https://github.com/vinnavannewton/project-monitorize/wiki/Ubuntu-installation)
 - [openSUSE Tumbleweed](https://github.com/vinnavannewton/project-monitorize/wiki/openSUSE-Tumbleweed-installation)
-- [Immutable / Other Distros (Flatpak)](https://github.com/vinnavannewton/project-monitorize/wiki/Immutable-and-Other-Distros-installation)
 - [NixOS / Nix(Unmaintained)](https://github.com/vinnavannewton/project-monitorize/wiki/Nix-installation)
 
 ## Contributing
