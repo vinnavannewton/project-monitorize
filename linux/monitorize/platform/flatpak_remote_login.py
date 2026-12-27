@@ -98,12 +98,13 @@ def setup_status(*, desktop_backend='vkms'):
     status = _invoke('setup-status-compositor' if desktop_backend == 'compositor' else 'setup-status', timeout=6)
     if desktop_backend == 'compositor' and status.get('success') is False:
         status = _invoke('setup-status', timeout=6)
-    if desktop_backend == 'compositor' and not status.get('available') and not status.get('enabled'):
+    if not status.get('available') and not status.get('enabled'):
         entry = _boot_bundle_entry()
         active_conflict = (status.get('reason') == 'enrollment_conflict'
                            and status.get('enrollment_enabled') is not False)
         if entry and not active_conflict and status.get('reason') != 'invalid_enrollment':
-            bundled = _invoke('status', entry=entry, timeout=6)
+            bundled_args = ('status',) if desktop_backend == 'compositor' else ('status', 'vkms')
+            bundled = _invoke(*bundled_args, entry=entry, timeout=6)
             if bundled.get('install_bundled'):
                 status = bundled
             elif status.get('success') is False:

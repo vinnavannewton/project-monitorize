@@ -509,6 +509,8 @@ def main() -> int:
     parser.add_argument("--recover-networkmanager", action="store_true", help="Start the configured NetworkManager service")
     parser.add_argument("--install-boot-support", action="store_true",
                         help="Install bundled login-screen streaming and enable it for the next boot")
+    parser.add_argument("--boot-backend", choices=("compositor", "vkms"), default="compositor",
+                        help="Desktop display backend to enroll with bundled login-screen streaming")
     parser.add_argument("--request-id", help="First-run request identity supplied by the desktop")
     args = parser.parse_args()
 
@@ -543,6 +545,7 @@ def main() -> int:
             sys.dont_write_bytecode = True
             bootstrap = load_asset_module(assets_dir, "remote-login-bootstrap")
             result = bootstrap.install(assets_dir, pwd.getpwnam(username).pw_uid,
+                                       desktop_backend=args.boot_backend,
                                        configure_input=lambda: enable_input(username, assets_dir))
             print(json.dumps(result))
             return 0 if result['success'] else 1

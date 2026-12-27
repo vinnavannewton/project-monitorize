@@ -600,7 +600,10 @@ def apply_remote_login_setup(enabled):
         return repair_remote_login(enable_compositor=True)
     try:
         if enabled and status.get('install_bundled'):
-            command, error = flatpak_setup_command(['--install-boot-support'])
+            boot_args = ['--install-boot-support']
+            if status.get('requested_desktop_backend') == 'vkms':
+                boot_args.extend(['--boot-backend', 'vkms'])
+            command, error = flatpak_setup_command(boot_args)
             if not command:
                 return error
         else:

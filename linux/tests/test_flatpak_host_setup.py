@@ -1190,13 +1190,13 @@ class KmsBridgeWireProtocolTests(unittest.TestCase):
 
                 def patched_load(adir, name):
                     if name == "remote-login-bootstrap":
-                        def install(adir, uid, *, configure_input=None):
+                        def install(adir, uid, *, desktop_backend="compositor", configure_input=None):
                             spec = importlib.util.spec_from_file_location("boot_stage_probe", adir / "boot_stage_probe.py")
                             module = importlib.util.module_from_spec(spec)
                             spec.loader.exec_module(module)
                             self.assertEqual(module.value, 1)
                             self.assertFalse((adir / "__pycache__").exists())
-                            return {"success": True, "action": "install-boot-support"}
+                            return {"success": True, "action": "install-boot-support", "desktop_backend": desktop_backend}
                         return SimpleNamespace(install=install)
                     loaded = orig_load(adir, name)
                     if name == "input_access":
@@ -1244,6 +1244,10 @@ class KmsBridgeWireProtocolTests(unittest.TestCase):
 
             rc, out = run_helper(["--install-boot-support"])
             self.assertEqual(rc, 0, out)
+            self.assertEqual(json.loads(out)["desktop_backend"], "compositor")
+            rc, out = run_helper(["--install-boot-support", "--boot-backend", "vkms"])
+            self.assertEqual(rc, 0, out)
+            self.assertEqual(json.loads(out)["desktop_backend"], "vkms")
             req_id = "0123456789abcdef0123456789abcdef"
             rc, out = run_helper(["--input", "--firewall", "--firewall-zone", "FedoraWorkstation", "--kms-bridge", "--request-id", req_id])
             self.assertEqual(rc, 0, out)

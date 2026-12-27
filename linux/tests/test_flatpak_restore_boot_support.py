@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class BundledBootInstallTests(unittest.TestCase):
-    def run_install(self, record, *, engine_error=None):
+    def run_install(self, record, *, engine_error=None, desktop_backend='compositor'):
         spec = importlib.util.spec_from_file_location('test_bootstrap_install', ROOT / 'packaging/flatpak/remote-login-bootstrap.py')
         bootstrap = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bootstrap)
@@ -30,6 +30,7 @@ class BundledBootInstallTests(unittest.TestCase):
                 target = stage / bootstrap.RECEIPT.relative_to('/')
                 target.parent.mkdir(parents=True)
             enable_mock = Mock(return_value={'success': True, 'configured': True, 'profile_variant': 'flatpak'})
+            enable_live_mock = Mock(return_value={'success': True, 'configured': True, 'profile_variant': 'flatpak'})
             with contextlib.ExitStack() as stack:
                 for obj, attr, value in [
                     (bootstrap.os, 'geteuid', lambda: 0), (bootstrap, 'host_prerequisites', lambda: None),
@@ -39,17 +40,17 @@ class BundledBootInstallTests(unittest.TestCase):
                     (bootstrap.importlib.util, 'spec_from_file_location', lambda *a: SimpleNamespace(loader=loader)),
                     (bootstrap.importlib.util, 'module_from_spec', lambda _: deployer),
                     (enrollment, '_no_engines', Mock()), (enrollment, '_groups', Mock(return_value=[988])),
-                    (enrollment, 'enable', enable_mock),
+                    (enrollment, 'enable', enable_mock), (live_setup, 'enable_live', enable_live_mock),
                     (settings, 'read_settings', lambda: record), (live_setup, 'setup_lock', contextlib.nullcontext),
                     (capability, 'engine_launch_error', lambda _: engine_error),
                 ]:
                     stack.enter_context(patch.object(obj, attr, value))
                 stack.enter_context(patch.object(sys, 'path', list(sys.path)))
                 try:
-                    result = bootstrap.install(base, 1000)
-                    return result, installer, enable_mock
+                    result = bootstrap.install(base, 1000, desktop_backend=desktop_backend)
+                    return result, installer, enable_live_mock if desktop_backend == 'vkms' else enable_mock
                 except Exception as exc:
-                    return exc, installer, enable_mock
+                    return exc, installer, enable_live_mock if desktop_backend == 'vkms' else enable_mock
 
     def test_replaces_disabled_native_enrollment_in_one_step(self):
         for virtual in (False, True):
@@ -79,3 +80,12 @@ class BundledBootInstallTests(unittest.TestCase):
         self.assertIsInstance(result, RuntimeError)
         installer.rollback.assert_called_once_with('backup', failed_install=True)
         enable.assert_not_called()
+
+    def test_vkms_bundled_boot_install_enables_live_flatpak(self):
+        record = SimpleNamespace(uid=1000, profile_variant='flatpak', enabled=False, create_login_virtual_display=True)
+        result, installer, enable_live = self.run_install(record, desktop_backend='vkms')
+        self.assertTrue(result['success'])
+        self.assertEqual(result['action'], 'enable-live-flatpak')
+        enable_live.assert_called_once_with(1000, profile_variant='flatpak')
+        installer.install.assert_called_once()
+        installer.rollback.assert_not_called()

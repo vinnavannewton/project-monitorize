@@ -48,7 +48,16 @@ def capability():
     return result
 
 
-def status():
+def _host_vkms_ready():
+    host = Path('/usr/lib/monitorize-vkms/monitorize_vkms')
+    unit_exists = any(
+        (Path(directory) / 'monitorize-vkms-bootstrap.service').is_file()
+        for directory in ('/usr/lib/systemd/system', '/etc/systemd/system')
+    )
+    return (host / 'boot_display.py').is_file() and (host / 'helper.py').is_file() and unit_exists
+
+
+def status(desktop_backend='compositor'):
     from monitorize.remote_login.setup_status import enrollment
 
     if not (ASSETS / 'remote-login.tar.gz').is_file():
@@ -66,8 +75,16 @@ def status():
     result = capability()
     if not result['supported']:
         return result
+    is_vkms = desktop_backend == 'vkms'
+    if is_vkms and not _host_vkms_ready():
+        return dict(result, **state, success=True, available=False, live_available=False,
+                    install_bundled=False, requested_desktop_backend='vkms', requires_vkms=True,
+                    reason='vkms_missing',
+                    message='Install Monitorize VKMS on the host or switch Display Backend to Compositor to use Start at login screen.')
     return dict(result, **state, success=True, available=True, live_available=True,
-                install_bundled=True, requested_desktop_backend='compositor', requires_vkms=False,
+                install_bundled=True, requested_desktop_backend='vkms' if is_vkms else 'compositor',
+                requires_vkms=is_vkms,
+                login_display_policy_available=is_vkms,
                 existing_login_display_only=result.get('display_server') == 'x11' or result.get('manager') == 'greetd.service',
                 message='Monitorize will install its bundled Remote Login support after administrator approval.')
 
@@ -106,11 +123,13 @@ def unpack(assets, directory, expected):
                 target.chmod(0o644)
 
 
-def install(assets, uid, *, configure_input=None):
+def install(assets, uid, *, desktop_backend='compositor', configure_input=None):
     """Install and enroll under the existing system setup lock."""
     if os.geteuid() != 0 or type(uid) is not int or uid <= 0:
         raise PermissionError('Authorize bundled Remote Login installation through Monitorize.')
     host_prerequisites()
+    is_vkms = desktop_backend == 'vkms'
+    action = 'enable-live-flatpak' if is_vkms else ACTION
     checksum = digest(assets)
     with tempfile.TemporaryDirectory(prefix='monitorize-boot-') as temporary:
         stage = Path(temporary)
@@ -118,11 +137,11 @@ def install(assets, uid, *, configure_input=None):
         spec = importlib.util.spec_from_file_location('monitorize_boot_deployer', stage / DEPLOYER)
         deployer = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(deployer)
-        deployer.validate_bundle(stage, compositor_only=True)
+        deployer.validate_bundle(stage, compositor_only=not is_vkms)
         (stage / RECEIPT.relative_to('/')).write_text(checksum + '\n')
         sys.path.insert(0, str(stage / LIBRARY))
         from monitorize.remote_login.enrollment import _groups, _no_engines, enable
-        from monitorize.remote_login.live_setup import setup_lock
+        from monitorize.remote_login.live_setup import enable_live, setup_lock
         from monitorize.remote_login.settings import read_settings
         from monitorize.remote_login.capability import ENGINE, engine_launch_error
 
@@ -134,7 +153,7 @@ def install(assets, uid, *, configure_input=None):
                 enrolled = read_settings()
                 if enrolled.uid != uid or enrolled.enabled:
                     raise PermissionError('Existing Remote Login enrollment must be disabled and owned by this account.')
-                if enrolled.profile_variant == 'flatpak' and enrolled.create_login_virtual_display:
+                if not is_vkms and enrolled.profile_variant == 'flatpak' and enrolled.create_login_virtual_display:
                     raise PermissionError('Turn off Create virtual display at login before using bundled compositor Remote Login.')
             if ENTRY.exists() and not RECEIPT.is_file():
                 raise RuntimeError('Update existing Remote Login files through their original installer.')
@@ -155,13 +174,16 @@ def install(assets, uid, *, configure_input=None):
                     if configure_input is None:
                         raise
                     configure_input()
-                result = enable(uid, profile_variant='flatpak', desktop_backend='compositor')
+                if is_vkms:
+                    result = enable_live(uid, profile_variant='flatpak')
+                else:
+                    result = enable(uid, profile_variant='flatpak', desktop_backend='compositor')
             except Exception as error:
                 if SETUP.exists() and read_settings().enabled:
-                    return dict(success=False, configured=True, message=str(error), action=ACTION)
+                    return dict(success=False, configured=True, message=str(error), action=action)
                 installer.rollback(backup, failed_install=True)
                 raise
-            return dict(result, action=ACTION)
+            return dict(result, action=action)
 
 
 def main():
@@ -169,7 +191,10 @@ def main():
         raise PermissionError('Use the authorized Monitorize host setup for installation.')
     sys.path.insert(0, str(ASSETS / 'host-python'))
     if sys.argv[1:] == ['status']:
-        print(json.dumps(status()))
+        print(json.dumps(status('compositor')))
+        return 0
+    if len(sys.argv) == 3 and sys.argv[1] == 'status' and sys.argv[2] in ('compositor', 'vkms'):
+        print(json.dumps(status(sys.argv[2])))
         return 0
     if len(sys.argv) == 5 and sys.argv[1] == 'setup-controller':
         from monitorize.remote_login.controller import dispatch
