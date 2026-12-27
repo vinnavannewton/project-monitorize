@@ -115,12 +115,6 @@ rm -f ~/monitorize-repo-private.asc
 
 ---
 
-## 5. Activate the staged GitHub Wiki installation guides
+## 5. Update the GitHub Wiki installation guides
 
-Once `https://repo.vinnavan.com/` responds cleanly, copy the staged `repo.vinnavan.com` installation pages into your local `project-monitorize.wiki` clone and push:
-
-```bash
-./packaging/repo/activate-wiki-docs.sh /path/to/project-monitorize.wiki
-```
-
-Review the printed `git diff`, then commit and push the wiki repo.
+Once `https://repo.vinnavan.com/` responds cleanly and has been verified with live package-manager installs, add the `repo.vinnavan.com` repository instructions to each distro guide in `project-monitorize.wiki`.

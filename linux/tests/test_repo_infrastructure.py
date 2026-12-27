@@ -558,25 +558,6 @@ class RepoWorkflowsContractTest(unittest.TestCase):
         self.assertNotIn("flathub-coming-soon", readme)
         self.assertNotIn("repo.vinnavan.com", readme)
 
-    def test_staged_wiki_index_anchors_match_headings(self) -> None:
-        def slugify(heading: str) -> str:
-            s = heading.strip().lower()
-            s = re.sub(r"[^\w\s-]", "", s)
-            return re.sub(r"\s+", "-", s)
-
-        staged = ROOT / "packaging/repo/staged-wiki"
-        for name in (
-            "Arch-installation.md",
-            "Fedora-installation.md",
-            "openSUSE-Tumbleweed-installation.md",
-            "Ubuntu-installation.md",
-        ):
-            text = (staged / name).read_text(encoding="utf-8")
-            headings = {slugify(m.group(1)) for m in re.finditer(r"(?m)^#{1,6}[ \t]+(.+)$", text)}
-            for m in re.finditer(r"\[[^\]]+\]\(#([a-z0-9-]+)\)", text):
-                anchor = m.group(1)
-                self.assertIn(anchor, headings, f"Broken anchor #{anchor} in staged-wiki/{name}")
-
 
 if __name__ == "__main__":
     unittest.main()
