@@ -176,7 +176,22 @@ def install(assets, uid, *, desktop_backend='compositor', configure_input=None):
                         raise
                     configure_input()
                 if is_vkms:
-                    result = enable_live(uid, profile_variant='flatpak')
+                    installed_lib = Path('/') / LIBRARY
+                    live_mod = sys.modules.get('monitorize.remote_login.live_setup')
+                    live_file = str(getattr(live_mod, '__file__', '') or '')
+                    if (live_file.startswith(str(stage))
+                            and (installed_lib / 'monitorize/remote_login/live_setup.py').is_file()):
+                        stage_prefix = str(stage)
+                        for mod_name in list(sys.modules):
+                            mod = sys.modules.get(mod_name)
+                            mod_file = getattr(mod, '__file__', None)
+                            if mod_file and str(mod_file).startswith(stage_prefix):
+                                sys.modules.pop(mod_name, None)
+                        sys.path.insert(0, str(installed_lib))
+                        from monitorize.remote_login.live_setup import enable_live as installed_enable_live
+                        result = installed_enable_live(uid, profile_variant='flatpak')
+                    else:
+                        result = enable_live(uid, profile_variant='flatpak')
                 else:
                     result = enable(uid, profile_variant='flatpak', desktop_backend='compositor')
             except Exception as error:
