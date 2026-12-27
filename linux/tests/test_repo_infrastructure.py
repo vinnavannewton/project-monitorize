@@ -185,6 +185,15 @@ class RepoConfigAndHelpersTest(unittest.TestCase):
             self.assertTrue(build_repo.paths_overlap(sub, root))
             self.assertFalse(build_repo.paths_overlap(sub, sibling))
 
+    def test_ensure_ostree_skeleton_restores_empty_dirs_dropped_by_r2(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_dir = Path(tmp) / "flatpak/repo"
+            repo_dir.mkdir(parents=True)
+            (repo_dir / "config").write_text("[core]\nmode=archive-z2\n", encoding="utf-8")
+            build_repo.ensure_ostree_skeleton(repo_dir)
+            for rel in ("extensions", "objects", "refs/heads", "refs/mirrors", "refs/remotes", "state", "tmp/cache"):
+                self.assertTrue((repo_dir / rel).is_dir(), f"Missing OSTree directory: {rel}")
+
     def test_tumbleweed_bump_revision_increments_spec_release_and_changelog(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -624,6 +624,23 @@ def render_flatpakref(config: dict, gpg_key_b64: str) -> str:
     )
 
 
+OSTREE_SKELETON_DIRS = (
+    "extensions",
+    "objects",
+    "refs/heads",
+    "refs/mirrors",
+    "refs/remotes",
+    "state",
+    "tmp/cache",
+)
+
+
+def ensure_ostree_skeleton(repo_dir: Path) -> None:
+    """Recreate empty OSTree directories that object stores (R2/S3) do not preserve."""
+    for rel in OSTREE_SKELETON_DIRS:
+        (repo_dir / rel).mkdir(parents=True, exist_ok=True)
+
+
 def build_flatpak_repo(
     config: dict,
     flatpak_bundle: Path | None,
@@ -660,6 +677,8 @@ def build_flatpak_repo(
     repo_dir.mkdir(parents=True, exist_ok=True)
     if not (repo_dir / "config").is_file():
         run(["ostree", "init", "--mode=archive", f"--repo={repo_dir}"], env=env)
+    else:
+        ensure_ostree_skeleton(repo_dir)
 
     # Note: flatpak/ostree uses libgpgme (which may invoke /usr/bin/gpg directly).
     # When a passphrase is set, create an isolated temporary GNUPGHOME copy with
