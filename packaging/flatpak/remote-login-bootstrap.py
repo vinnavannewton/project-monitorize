@@ -82,7 +82,8 @@ def status(desktop_backend='compositor'):
                     reason='vkms_missing',
                     message='Install Monitorize VKMS on the host or switch Display Backend to Compositor to use Start at login screen.')
     return dict(result, **state, success=True, available=True, live_available=True,
-                install_bundled=True, requested_desktop_backend='vkms' if is_vkms else 'compositor',
+                install_bundled=True, terminal_authorization=True,
+                requested_desktop_backend='vkms' if is_vkms else 'compositor',
                 requires_vkms=is_vkms,
                 login_display_policy_available=is_vkms,
                 existing_login_display_only=result.get('display_server') == 'x11' or result.get('manager') == 'greetd.service',

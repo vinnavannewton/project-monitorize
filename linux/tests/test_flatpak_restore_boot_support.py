@@ -89,3 +89,33 @@ class BundledBootInstallTests(unittest.TestCase):
         enable_live.assert_called_once_with(1000, profile_variant='flatpak')
         installer.install.assert_called_once()
         installer.rollback.assert_not_called()
+
+    def test_flatpak_cli_tty_polkit_and_vkms_authorization(self):
+        from monitorize.platform import host_setup, system_setup
+
+        recorded = []
+        fake_tty = Mock()
+        fake_tty.fileno.return_value = 99
+        fake_tty.__enter__ = Mock(return_value=fake_tty)
+        fake_tty.__exit__ = Mock(return_value=False)
+
+        def fake_run(cmd, **kwargs):
+            recorded.append((cmd, kwargs))
+            return SimpleNamespace(returncode=0, stdout='{"success": true, "message": "ok"}', stderr='')
+
+        with (
+            patch('builtins.open', return_value=fake_tty),
+            patch('monitorize.platform.host_setup.subprocess.run', side_effect=fake_run),
+            patch.object(system_setup, '_is_flatpak', return_value=True),
+            patch.object(system_setup, 'vkms_authorization_command', return_value=(
+                ['/usr/bin/flatpak-spawn', '--host', '--directory=/', 'pkexec', '--disable-internal-agent',
+                 '/usr/libexec/monitorize-vkms/monitorize-vkms-authorization', 'enable'], None
+            )),
+        ):
+            res = host_setup.apply_vkms(True)
+        self.assertTrue(res['success'])
+        self.assertEqual(len(recorded), 1)
+        cmd, kwargs = recorded[0]
+        self.assertNotIn('--disable-internal-agent', cmd)
+        self.assertIn('--watch-bus', cmd)
+        self.assertIs(kwargs['stdin'], fake_tty)

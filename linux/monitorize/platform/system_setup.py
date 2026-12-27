@@ -568,7 +568,7 @@ def _remote_login_conflict(status):
     return None
 
 
-def apply_remote_login_setup(enabled):
+def apply_remote_login_setup(enabled, *, runner=None):
     status=remote_login_setup_status()
     # Compatibility is an enablement requirement. The installed root disable
     # action authenticates the enrolled owner and must remain a recovery path
@@ -608,7 +608,8 @@ def apply_remote_login_setup(enabled):
                 return error
         else:
             command = _remote_login_command(action)
-        result=run_authorized(command,
+        execute = runner or run_authorized
+        result=execute(command,
             text=True,capture_output=True,check=False)
     except subprocess.TimeoutExpired:return {'success':False,'outcome_unknown':True,'message':'Remote-login setup outcome is unknown. Refresh startup status before retrying.'}
     except (OSError, RuntimeError) as error:return {'success':False,'message':str(error)}

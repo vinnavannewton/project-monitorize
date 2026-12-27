@@ -90,12 +90,38 @@ def _setup_arguments(command, error):
     return command[command.index(str(system_setup.HELPER)) + 1:], None
 
 
+def _run_flatpak_authorized(command, *, text=True, capture_output=True, check=False):
+    """Run a Flatpak host pkexec command using the terminal agent when a TTY is available."""
+    try:
+        terminal = open('/dev/tty', 'r+b', buffering=0)
+    except OSError:
+        return run_authorized(command, text=text, capture_output=capture_output, check=check)
+    with terminal:
+        attributes = None
+        try:
+            import termios
+            attributes = termios.tcgetattr(terminal.fileno())
+        except Exception:
+            attributes = None
+        try:
+            tty_command = [arg for arg in command if arg != '--disable-internal-agent']
+            if '--host' in tty_command and '--watch-bus' not in tty_command:
+                idx = tty_command.index('--host') + 1
+                tty_command.insert(idx, '--watch-bus')
+            return subprocess.run(tty_command, stdin=terminal, text=text,
+                                  capture_output=capture_output, check=check)
+        finally:
+            if attributes is not None:
+                import termios
+                termios.tcsetattr(terminal.fileno(), termios.TCSADRAIN, attributes)
+
+
 def _run_flatpak_setup(command, error):
     if error:
         return error
     request_id = command[command.index('--request-id') + 1] if '--request-id' in command else None
     try:
-        result = run_authorized(command, text=True, capture_output=True, check=False)
+        result = _run_flatpak_authorized(command, text=True, capture_output=True, check=False)
     except KeyboardInterrupt:
         return _failure('Setup was interrupted. Refresh setup status before retrying.', outcome_unknown=True)
     except OSError as exc:
@@ -136,13 +162,13 @@ def setup_status():
 def apply_setup(*, input_access=False, firewall=False, firewall_zones=None,
                 vkms=False, kms_binary=None):
     flatpak = system_setup._is_flatpak()
-    blocked = _host_only(flatpak_allowed=not vkms)
+    blocked = _host_only(flatpak_allowed=True)
     if blocked:
         return blocked
     if firewall_zones is not None and not firewall:
         return _failure('Select firewall setup before supplying firewall zones.')
-    selected = input_access or firewall or vkms or (flatpak and kms_binary)
-    if not selected and not kms_binary:
+    selected = input_access or firewall or (vkms and not flatpak) or (flatpak and kms_binary)
+    if not selected and not kms_binary and not (flatpak and vkms):
         return _failure('Choose input, firewall, VKMS or KMS setup.')
 
     actions = {}
@@ -156,7 +182,7 @@ def apply_setup(*, input_access=False, firewall=False, firewall_zones=None,
         except (RuntimeError, ValueError) as exc:
             return _failure(str(exc))
         command, error = system_setup.system_setup_command(
-            input_access, firewall, vkms, firewall_zones=zones,
+            input_access, firewall, vkms and not flatpak, firewall_zones=zones,
             firewall_context=scope['fingerprint'] if scope else None,
             enable_kms_bridge=bool(flatpak and kms_binary),
         )
@@ -170,6 +196,13 @@ def apply_setup(*, input_access=False, firewall=False, firewall_zones=None,
             response = _run_installed(system_setup.HELPER, arguments, request_id=request_id)
         actions.update(response.get('actions', {}))
         if not response.get('success'):
+            return response
+    if flatpak and vkms:
+        vkms_result = apply_vkms(True)
+        partial = bool(actions) and not vkms_result.get('success')
+        actions['vkms'] = vkms_result
+        response.update(vkms_result, actions=actions, partial=partial)
+        if not vkms_result.get('success'):
             return response
     if kms_binary and not flatpak:
         if kms_binary is True:
@@ -191,6 +224,12 @@ def apply_setup(*, input_access=False, firewall=False, firewall_zones=None,
 
 
 def apply_vkms(enabled):
+    if system_setup._is_flatpak():
+        blocked = _host_only(flatpak_allowed=True)
+        if blocked:
+            return blocked
+        command, error = system_setup.vkms_authorization_command(enabled)
+        return _run_flatpak_setup(command, error)
     return _run_installed(system_setup.VKMS_AUTHORIZATION_HELPER,
                           ['enable' if enabled else 'disable'])
 
@@ -340,7 +379,8 @@ def apply_boot(action, *, seconds=None):
             return _failure(f'Could not prepare the desktop controller: {exc}')
 
     if enabling and (status.get('install_bundled') or status.get('install_source')):
-        result = system_setup.apply_remote_login_setup(True)
+        runner = _run_flatpak_authorized if flatpak else None
+        result = system_setup.apply_remote_login_setup(True, runner=runner)
     else:
         result = _boot_request(action, seconds)
     if enabling:
