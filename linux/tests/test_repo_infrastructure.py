@@ -556,10 +556,10 @@ class RepoWorkflowsContractTest(unittest.TestCase):
         self.assertIn("scripts/compat-auto-heal.py", wf)
         self.assertIn("me@vinnavan.com", wf)
 
-    def test_readme_has_no_flathub_coming_soon_and_no_live_repo_links(self) -> None:
+    def test_readme_has_no_flathub_coming_soon_and_links_wiki_guides(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertNotIn("flathub-coming-soon", readme)
-        self.assertNotIn("repo.vinnavan.com", readme)
+        self.assertIn("Immutable-and-Other-Distros-installation", readme)
 
 
 if __name__ == "__main__":

@@ -38,34 +38,76 @@ https://github.com/vinnavannewton/project-monitorize/wiki
 
 Monitorize VKMS
 https://github.com/vinnavannewton/monitorize-vkms
+https://github.com/vinnavannewton/monitorize-vkms/wiki
 
 1. Use what I have already told you. If my goal is unclear, ask whether I want
    a tablet or laptop as a second display, both as two additional displays
    alongside my existing monitor, or remote desktop access from the login
    screen. For remote desktop, find out whether the host has a usable physical
    display at sign-in or is headless. Identify the host's distro and release,
-   running kernel, desktop environment, and Wayland or X11 session. For boot
-   access, check the display manager separately. Inspect the host if you can
-   and ask only for the missing details.
+   whether the distro is immutable (such as Bazzite, Fedora Silverblue/Kinoite,
+   Aurora, or SteamOS), running kernel, desktop environment, and Wayland or X11
+   session. For boot access, check the display manager separately. Inspect the
+   host if you can and ask only for the missing details.
 
-2. Check the current desktop support table and open the installation guide
-   linked for my distro.
+2. Check the current desktop support table and choose the right installation
+   method for my distro from the installation wiki:
    https://github.com/vinnavannewton/project-monitorize#supported-desktops
    https://github.com/vinnavannewton/project-monitorize#installation
 
+   Follow this exact installation routing:
+   - Main supported native distros (Fedora 44/45, Arch Linux / CachyOS /
+     Omarchy, Ubuntu 24.04/26.04, openSUSE Tumbleweed):
+     ALWAYS prefer Method 1 (the official Monitorize package repository at
+     https://repo.vinnavan.com) so both monitorize and optional monitorize-vkms
+     install cleanly with automatic package-manager updates and full NVIDIA
+     CUDA support. Do NOT download GitHub Release binary packages manually
+     (Method 2) or build from source (Method 3) unless the repository method
+     cannot be used.
+   - Immutable distributions (Bazzite, Fedora Silverblue/Kinoite, Aurora,
+     SteamOS, etc.):
+     Tell me these limits BEFORE installing:
+     * Only the Flatpak build from the official Monitorize Flatpak repository
+       (https://repo.vinnavan.com/flatpak/monitorize.flatpakrepo) can be
+       installed. Follow the Immutable / Other Distros (Flatpak) wiki page
+       (do NOT download manual .flatpak bundles or try to install native
+       packages).
+     * monitorize-vkms (DKMS kernel module) CANNOT be installed normally on
+       immutable distros because /usr is read-only. Do NOT attempt DKMS or
+       source install of monitorize-vkms.
+     * Pre-login / start-screen virtual display streaming is NOT available on
+       immutable distros.
+     * On KDE Plasma and Hyprland under Flatpak, virtual display creation shows
+       an XDG Desktop Portal permission pop-up; saved restore tokens
+       periodically refresh or expire, so proper unattended remote-access
+       setups are unreliable on immutable distros. Normal interactive desktop
+       use (where I can approve a prompt if it reappears) works fine.
+   - Other traditional (mutable) distributions without a dedicated native
+     package (such as Solus, Void Linux, Gentoo, Alpine, etc.):
+     * Install Monitorize from the official Monitorize Flatpak repository using
+       the Immutable / Other Distros (Flatpak) wiki page.
+     * If VKMS virtual displays or login-screen hosting are needed, these
+       mutable distros CAN install monitorize-vkms from source once matching
+       kernel headers are installed. Follow the Other Distros page in the
+       Monitorize VKMS wiki:
+       https://github.com/vinnavannewton/monitorize-vkms/wiki/Other-Distros-installation
+
    Prefer compositor-native displays for a supported desktop extension setup.
    Use Monitorize VKMS where native creation is unavailable and VKMS is
-   supported, or when I need login-screen hosting. Compositor-native capture
-   can request screen-sharing permission. If I want to avoid recurring
-   prompts, check whether my setup supports VKMS with direct capture. Help me
-   enable Passwordless Display Creation if I want VKMS displays without
-   recurring password prompts. Complete any first-run input, firewall, and
-   capture authorization needed for the chosen setup.
+   supported (on mutable distros), or when I need login-screen hosting.
+   Compositor-native capture can request screen-sharing permission. If I want
+   to avoid recurring prompts, check whether my setup supports VKMS with direct
+   capture. Help me enable Passwordless Display Creation if I want VKMS
+   displays without recurring password prompts. Complete any first-run input,
+   firewall, and capture authorization needed for the chosen setup.
 
-3. If VKMS is needed, check Secure Boot and follow the current VKMS install
-   instructions for my distro, including matching kernel development files.
-   Verify the installed module with monitorize-vkms verify.
-   https://github.com/vinnavannewton/monitorize-vkms#prerequisites
+3. If VKMS is needed (mutable distros only), check Secure Boot and follow the
+   matching distro page in the Monitorize VKMS wiki (preferring Method 1 via
+   https://repo.vinnavan.com on Fedora, Arch/CachyOS/Omarchy, Ubuntu/Debian,
+   and openSUSE Tumbleweed, or Other Distros source install elsewhere),
+   including matching kernel headers for the running kernel. Verify the
+   installed module after reboot with monitorize-vkms verify.
+   https://github.com/vinnavannewton/monitorize-vkms/wiki
 
    Recommend disabling Secure Boot in BIOS/UEFI as the simpler VKMS setup
    path. Explain that this removes Secure Boot protection. If I choose it,
