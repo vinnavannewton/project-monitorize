@@ -1,5 +1,258 @@
 {
   "schema_version": 1,
-  "cloudflare_days": {},
-  "updated_at": "2026-12-27T22:16:52Z"
+  "cloudflare_days": {
+    "2026-12-01": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-02": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-03": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-04": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-05": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-06": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-07": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-08": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-09": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-10": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-11": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-12": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-13": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-14": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-15": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-16": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-17": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-18": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-19": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-20": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-21": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-22": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-23": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-24": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-25": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-26": {
+      "repo_arch": 0,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 0,
+      "repo_vkms": 0
+    },
+    "2026-12-27": {
+      "repo_arch": 20,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 10,
+      "repo_flatpak": 0,
+      "repo_monitorize": 10,
+      "repo_vkms": 20
+    },
+    "2026-12-28": {
+      "repo_arch": 2,
+      "repo_fedora": 0,
+      "repo_tumbleweed": 0,
+      "repo_apt": 0,
+      "repo_flatpak": 0,
+      "repo_monitorize": 2,
+      "repo_vkms": 0
+    }
+  },
+  "updated_at": "2026-12-28T05:19:05Z"
 }

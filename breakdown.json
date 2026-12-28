@@ -1,16 +1,16 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-27T22:16:52Z",
-  "total": 1311,
-  "github_monitorize": 1254,
-  "github_vkms": 57,
-  "repo_total": 0,
-  "repo_arch": 0,
+  "updated_at": "2026-12-28T05:19:05Z",
+  "total": 1358,
+  "github_monitorize": 1265,
+  "github_vkms": 61,
+  "repo_total": 32,
+  "repo_arch": 22,
   "repo_fedora": 0,
   "repo_tumbleweed": 0,
-  "repo_apt": 0,
+  "repo_apt": 10,
   "repo_flatpak": 0,
-  "repo_monitorize": 0,
-  "repo_vkms": 0,
-  "cloudflare_analytics_status": "error: Cloudflare GraphQL error: [{'message': \"Actor 'com.cloudflare.api.token.965055fcec5e9782b93e2f73cf301ca3' does not have permission 'com.cloudflare.api.account.zone.analytics.read' for zone db717b0599ed158da41fb87f660c43f5\", 'path': None, 'extensions': {'code': 'authz', 'timestamp': '2026-12-27T22:16:53.434974122Z', 'ray_id': 'a70bb1350c70aa3a-SEA'}}]"
+  "repo_monitorize": 12,
+  "repo_vkms": 20,
+  "cloudflare_analytics_status": "ok"
 }
