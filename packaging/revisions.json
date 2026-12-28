@@ -1,8 +1,8 @@
 {
-  "version": "0.42",
+  "version": "0.43",
   "targets": {
     "arch": {
-      "revision": 2,
+      "revision": 1,
       "native_scheme": "pkgrel",
       "obs_coordination": "OBS appends .<B_CNT> to pkgrel (e.g. 0.42-1.1), sorting cleanly between 0.42-1 and 0.42-2."
     },
@@ -17,7 +17,7 @@
       "obs_coordination": "GitHub releases use <rev>.fc44; OBS uses <rev>.<CI_CNT>.<B_CNT>.fc44."
     },
     "tumbleweed": {
-      "revision": 2,
+      "revision": 1,
       "native_scheme": "rpm-release",
       "repo_coordination": "Spec bumps Release: <rev> on revision rebuilds so zypper upgrades cleanly from repo.vinnavan.com."
     },

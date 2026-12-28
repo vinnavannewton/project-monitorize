@@ -11,8 +11,8 @@
 %global _firewalld_dir %{_prefix}/lib/firewalld
 
 Name:           monitorize
-Version:        0.42
-Release:        2
+Version:        0.43
+Release:        0
 Summary:        Sunshine-backed virtual displays for Moonlight clients
 License:        GPL-3.0-only
 URL:            https://github.com/vinnavannewton/project-monitorize
@@ -360,6 +360,9 @@ fi
 %{_modulesloaddir}/monitorize.conf
 
 %changelog
+* Mon Dec 28 2026 Monitorize contributors <noreply@example.com> - 0.43-0
+- Release Monitorize 0.43.
+
 * Sun Dec 27 2026 Monitorize contributors <noreply@example.com> - 0.42-2
 - Package revision 2: Rebuild with static Boost after openSUSE Tumbleweed Boost 1.93 upgrade
 

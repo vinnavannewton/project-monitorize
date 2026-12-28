@@ -15,6 +15,7 @@
   <url type="homepage">https://github.com/vinnavannewton/project-monitorize</url>
   <url type="bugtracker">https://github.com/vinnavannewton/project-monitorize/issues</url>
   <releases>
+    <release version="0.43" date="2026-12-28"/>
     <release version="0.42" date="2026-12-08"/>
   </releases>
   <content_rating type="oars-1.1"/>

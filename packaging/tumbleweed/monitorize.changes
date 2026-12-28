@@ -1,4 +1,9 @@
 -------------------------------------------------------------------
+Mon Dec 28 2026 Monitorize contributors <noreply@example.com>
+
+- Release Monitorize 0.43.
+
+-------------------------------------------------------------------
 Sun Dec 27 2026 Monitorize contributors <noreply@example.com>
 
 - Monitorize 0.42 package revision 2: Rebuild with static Boost after openSUSE Tumbleweed Boost 1.93 upgrade

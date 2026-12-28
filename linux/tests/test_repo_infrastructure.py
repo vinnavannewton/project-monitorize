@@ -207,7 +207,9 @@ class RepoConfigAndHelpersTest(unittest.TestCase):
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(ROOT / rel, dst)
 
-            before_rev = int(json.loads((root / "packaging/revisions.json").read_text())["targets"]["tumbleweed"]["revision"])
+            revs = json.loads((root / "packaging/revisions.json").read_text())
+            before_ver = revs["version"]
+            before_rev = int(revs["targets"]["tumbleweed"]["revision"])
             proc = subprocess.run(
                 [
                     sys.executable,
@@ -225,7 +227,7 @@ class RepoConfigAndHelpersTest(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             spec = (root / "packaging/tumbleweed/monitorize.spec").read_text(encoding="utf-8")
             self.assertRegex(spec, rf"(?m)^Release:\s+{before_rev + 1}$")
-            self.assertIn(f"- 0.42-{before_rev + 1}\n- Package revision {before_rev + 1}: Auto-heal rebuild", spec)
+            self.assertIn(f"- {before_ver}-{before_rev + 1}\n- Package revision {before_rev + 1}: Auto-heal rebuild", spec)
 
 
 class AtomicR2PublishPlanTest(unittest.TestCase):
@@ -459,9 +461,10 @@ class AtomicR2PublishPlanTest(unittest.TestCase):
 
 class GuardedAutoHealPolicyTest(unittest.TestCase):
     def _make_result(self, target: str, **overrides) -> dict:
+        current_ver = json.loads((ROOT / "packaging/revisions.json").read_text())["version"]
         base = {
             "target": target,
-            "release_tag": "monitorize-v0.42",
+            "release_tag": f"monitorize-v{current_ver}",
             "status": "failed",
             "failure_kind": "dependency_abi_failure",
             "confirmed_abi_failure": True,
