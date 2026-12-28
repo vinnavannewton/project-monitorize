@@ -251,4 +251,142 @@ assert not page.property('statusSucceeded'), 'Interrupted work was shown as comp
         result=subprocess.run([sys.executable,'-c',program],env=env,capture_output=True,text=True,timeout=20)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
+    def test_polkit_restricted_scope_preserves_verified_completion_and_blocks_unverified(self):
+        program = PROGRAM.split("page.setProperty('applying',True)")[0]
+        program = program.replace("    decided=0", "    firewallScopeReady=pyqtSignal('QVariantMap')\n    decided=0")
+        program = program.replace(
+            "def getSystemSetupStatus(self):return dict(available=True,input_ready=False,input_configured=True,logout_required=True,input_message='Log out and back in to enable input.')",
+            "def getSystemSetupStatus(self):return self.status",
+        )
+        program = program.replace(
+            "    @pyqtSlot()\n    def markSystemSetupDecided",
+            "    @pyqtSlot()\n    def refreshFirewallScope(self):pass\n    @pyqtSlot()\n    def markSystemSetupDecided",
+        )
+        program = program.replace(
+            "backend=Backend()",
+            "backend=Backend();backend.status=dict(available=True,busy=False,interrupted=False,request_succeeded=True,"
+            "selected_actions=['firewall'],completed_actions={'firewall':'Firewall verified'},"
+            "input_ready=True,input_configured=True,logout_required=False,result_message='Firewall verified',"
+            "firewall_scope_checking=True,firewall_scope_current=None)",
+        )
+        program += """
+from monitorize.platform.firewall_scope import AUTHORIZATION_DENIED_MESSAGE
+app.processEvents()
+assert page.property('waitingForScope'), 'Expected page to wait for firewall scope'
+# Valid root-verified receipt + Polkit-restricted readback must stay completed without flashing error
+backend.firewallScopeReady.emit(dict(
+    available=False, running=False, zones=[], fingerprint='',
+    needs_attention=False, scope_current=None, message=AUTHORIZATION_DENIED_MESSAGE,
+))
+app.processEvents()
+assert not page.property('waitingForScope')
+assert page.property('statusSucceeded'), 'Polkit-restricted readback invalidated a root-verified receipt'
+assert not page.property('firewallRequested')
+assert page.property('statusMessage') == 'Firewall verified', page.property('statusMessage')
+assert root.findChild(QObject, 'systemSetupDoneButton').property('visible')
+err = root.findChild(QObject, 'firewallScopeErrorText')
+assert err is not None and not err.property('visible'), 'Red firewall error shown on completed page'
+
+# Without a valid receipt (needs_attention=True, scope_current=False), completion must NOT succeed
+page.setProperty('statusSucceeded', False)
+page.setProperty('waitingForScope', True)
+backend.firewallScopeReady.emit(dict(
+    available=False, running=False, zones=[], fingerprint='',
+    needs_attention=True, scope_current=False, message=AUTHORIZATION_DENIED_MESSAGE,
+))
+app.processEvents()
+assert not page.property('statusSucceeded')
+assert page.property('firewallRequested')
+assert page.property('statusMessage') == AUTHORIZATION_DENIED_MESSAGE
+assert err.property('visible')
+engine.deleteLater();app.processEvents()
+"""
+        env = dict(os.environ, PYTHONPATH='linux', QT_QPA_PLATFORM='offscreen',
+                   QT_QUICK_BACKEND='software', PYTHONDONTWRITEBYTECODE='1')
+        result = subprocess.run([sys.executable, '-c', program], env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_polkit_restricted_first_run_enables_authorize_and_completes_after_setup(self):
+        program = PROGRAM.split("page.setProperty('applying',True)")[0]
+        program = program.replace("    decided=0", "    firewallScopeReady=pyqtSignal('QVariantMap')\n    started=[]\n    decided=0")
+        program = program.replace(
+            "def getSystemSetupStatus(self):return dict(available=True,input_ready=False,input_configured=True,logout_required=True,input_message='Log out and back in to enable input.')",
+            "def getSystemSetupStatus(self):return self.status",
+        )
+        program = program.replace(
+            "    @pyqtSlot()\n    def markSystemSetupDecided",
+            "    @pyqtSlot()\n    def refreshFirewallScope(self):pass\n"
+            "    @pyqtSlot(bool,bool,'QVariantList')\n"
+            "    def startScopedSystemSetup(self,i,f,z):self.started.append((i,f,list(z)))\n"
+            "    @pyqtSlot()\n    def markSystemSetupDecided",
+        )
+        program = program.replace(
+            "backend=Backend()",
+            "backend=Backend();backend.status=dict(available=True,busy=False,interrupted=False,request_succeeded=False,"
+            "selected_actions=[],completed_actions={},"
+            "input_ready=True,input_configured=True,logout_required=False,result_message='',"
+            "firewall_scope_checking=False,firewall_scope_current=False,"
+            "firewall_scope_polkit_restricted=True,firewall_scope_message='Restricted by Polkit')",
+        )
+        program += """
+from monitorize.platform.firewall_scope import AUTHORIZATION_DENIED_MESSAGE
+app.processEvents()
+assert page.property('statusMessage') == '', f"Unexpected duplicate statusMessage: {page.property('statusMessage')!r}"
+authorize = root.findChild(QObject, 'systemSetupAuthorizeButton')
+err = root.findChild(QObject, 'firewallScopeErrorText')
+assert authorize is not None and err is not None
+assert not authorize.property('enabled'), 'Authorize should wait until scope loads'
+
+# Non-Polkit error keeps Authorize disabled
+backend.firewallScopeReady.emit(dict(
+    available=False, polkit_restricted=False, running=False, zones=[], fingerprint='',
+    needs_attention=True, scope_current=False, message='Host inspection failed.',
+))
+app.processEvents()
+assert not authorize.property('enabled'), 'Non-Polkit failure must keep Authorize disabled'
+assert err.property('visible')
+assert err.property('text') == 'Host inspection failed.'
+
+# Polkit-restricted discovery on first run enables Authorize with automatic-zone explanation
+backend.firewallScopeReady.emit(dict(
+    available=False, polkit_restricted=True, running=False, zones=[], fingerprint='',
+    needs_attention=True, scope_current=False, message=AUTHORIZATION_DENIED_MESSAGE,
+))
+app.processEvents()
+assert authorize.property('enabled'), 'Polkit-restricted first run must allow Authorize'
+assert err.property('visible')
+assert 'automatically after administrator approval' in err.property('text'), err.property('text')
+
+# Simulate Authorize click -> helper finishes -> post-setup Polkit-restricted readback with valid receipt
+page.setProperty('applying', True)
+backend.status = dict(
+    available=True, busy=False, interrupted=False, request_succeeded=True,
+    selected_actions=['firewall'], completed_actions={'firewall': 'Firewalld ports verified in selected networks: public.'},
+    input_ready=True, input_configured=True, logout_required=False,
+    result_message='Firewalld ports verified in selected networks: public.',
+    firewall_scope_checking=True, firewall_scope_current=None,
+)
+backend.systemSetupFinished.emit(dict(
+    success=True,
+    actions={'firewall': {'success': True, 'message': 'Firewalld ports verified in selected networks: public.'}},
+    message='Firewalld ports verified in selected networks: public.',
+))
+app.processEvents()
+assert page.property('waitingForScope')
+backend.firewallScopeReady.emit(dict(
+    available=False, polkit_restricted=True, running=False, zones=[], fingerprint='',
+    needs_attention=False, scope_current=None, message=AUTHORIZATION_DENIED_MESSAGE,
+))
+app.processEvents()
+assert not page.property('waitingForScope')
+assert page.property('statusSucceeded'), 'First-run setup did not complete after verified root receipt'
+assert root.findChild(QObject, 'systemSetupDoneButton').property('visible')
+assert not err.property('visible'), 'Info/error text must hide once completed'
+engine.deleteLater();app.processEvents()
+"""
+        env = dict(os.environ, PYTHONPATH='linux', QT_QPA_PLATFORM='offscreen',
+                   QT_QUICK_BACKEND='software', PYTHONDONTWRITEBYTECODE='1')
+        result = subprocess.run([sys.executable, '-c', program], env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 if __name__=='__main__':unittest.main()

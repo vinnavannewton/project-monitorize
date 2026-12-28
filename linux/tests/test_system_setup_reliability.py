@@ -129,7 +129,8 @@ class SetupReliabilityTests(unittest.TestCase):
     def test_inactive_firewalls_do_not_need_rules(self):
         function=self.helper()['enable_firewall']
         def execute(command,**kwargs):
-            if command[-1]=='--state':return subprocess.CompletedProcess(command,252,'not running','')
+            if command[-1] in ('--state', '--get-active-zones'):
+                return subprocess.CompletedProcess(command,252,'not running','')
             return subprocess.CompletedProcess(command,0,'Status: inactive' if command[-1]=='status' else '','')
         with patch.dict(function.__globals__,command_path=lambda *a:None if 'nft' in a[0] else a[0]),patch.object(subprocess,'run',side_effect=execute):
             self.assertIn('No active supported firewall',function())

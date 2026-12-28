@@ -10,6 +10,28 @@ ZONE = re.compile(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}')
 PORTS = ('50084/tcp', '50089/tcp', '50090/tcp', '50110/tcp',
          '51084/tcp', '51089/tcp', '51090/tcp', '51110/tcp',
          '50098-50110/udp', '51098-51110/udp', '5353/udp')
+AUTHORIZATION_DENIED_MESSAGE = (
+    'Firewall network inspection is restricted by system Polkit policy. '
+    'Run from an active local desktop session or authorize system setup as administrator.'
+)
+FIREWALLD_INFO_ACTION = 'org.fedoraproject.FirewallD1.info'
+
+
+class AuthorizationError(RuntimeError):
+    """Raised when firewalld rejects a read-only query due to Polkit policy."""
+
+
+def _is_authorization_error(result):
+    if result.returncode == 253:
+        return True
+    combined = '\n'.join(part for part in (result.stderr, result.stdout) if part)
+    return 'NotAuthorizedException' in combined or 'Authorization failed' in combined
+
+
+def _raise_command_error(result, fallback):
+    if _is_authorization_error(result):
+        raise AuthorizationError(AUTHORIZATION_DENIED_MESSAGE)
+    raise RuntimeError(result.stderr.strip() or result.stdout.strip() or fallback)
 
 
 def _is_flatpak():
@@ -31,10 +53,40 @@ def _host_firewall_cmd():
     return path if path.startswith('/') else None
 
 
+def _preflight_polkit_info(flatpak):
+    """Check org.fedoraproject.FirewallD1.info without triggering interactive Polkit auth."""
+    if not flatpak and os.geteuid() == 0:
+        return
+    if flatpak:
+        spawn = shutil.which('flatpak-spawn')
+        if not spawn:
+            raise RuntimeError('flatpak-spawn is not available to inspect host firewall networks.')
+        command = [
+            spawn, '--host', '--directory=/', '/bin/sh', '-c',
+            'command -v pkcheck >/dev/null 2>&1 || exit 0; '
+            'exec pkcheck --action-id "$1" --process "$$"',
+            'sh', FIREWALLD_INFO_ACTION,
+        ]
+    else:
+        if not shutil.which('pkcheck'):
+            return
+        command = [
+            '/bin/sh', '-c',
+            'exec pkcheck --action-id "$1" --process "$$"',
+            'sh', FIREWALLD_INFO_ACTION,
+        ]
+    result = subprocess.run(
+        command, stdin=subprocess.DEVNULL, text=True, capture_output=True,
+        timeout=5, check=False, env={**os.environ, 'LC_ALL': 'C'},
+    )
+    if result.returncode in (1, 2, 3):
+        raise AuthorizationError(AUTHORIZATION_DENIED_MESSAGE)
+
+
 def execute(command):
-    # firewalld 2.4 retries a missing D-Bus connection for ten seconds, even
-    # for --state. Allow that bounded wait to report NOT_RUNNING (252).
-    timeout = 15 if command[1:] == ['--state'] else 5
+    # firewalld 2.4+ retries a missing D-Bus connection for ten seconds before
+    # reporting NOT_RUNNING (252). Give the initial daemon probe that headroom.
+    timeout = 15 if command[1:] in (['--get-active-zones'], ['--state']) else 5
     effective = command
     if _is_flatpak():
         spawn = shutil.which('flatpak-spawn')
@@ -48,7 +100,7 @@ def execute(command):
 def output(command, run):
     result = run(command)
     if result.returncode:
-        raise RuntimeError(result.stderr.strip() or result.stdout.strip() or 'Could not inspect firewall networks.')
+        _raise_command_error(result, 'Could not inspect firewall networks.')
     return result.stdout
 
 
@@ -56,13 +108,18 @@ def snapshot(executable, run=execute):
     zones = []
     running = False
     if executable:
-        state = run([executable, '--state'])
-        if state.returncode not in (0, 252):
-            raise RuntimeError(state.stderr.strip() or state.stdout.strip() or 'Could not inspect firewalld status.')
-        running = state.returncode == 0
+        # Query --get-active-zones directly instead of --state: firewalld maps
+        # --get-active-zones (and --get-default-zone) to the read-only
+        # org.fedoraproject.FirewallD1.info Polkit action, whereas --state
+        # requires org.fedoraproject.FirewallD1.config (which prompts for an
+        # admin password on every subprocess under server Polkit profiles such
+        # as openSUSE Tumbleweed). Both exit 252 when firewalld is not running.
+        active = run([executable, '--get-active-zones'])
+        if active.returncode not in (0, 252):
+            _raise_command_error(active, 'Could not inspect firewalld status.')
+        running = active.returncode == 0
         if running:
-            active = output([executable, '--get-active-zones'], run)
-            for line in active.splitlines():
+            for line in active.stdout.splitlines():
                 if not line.strip():
                     continue
                 if not line[0].isspace():
@@ -85,7 +142,7 @@ def snapshot(executable, run=execute):
     return value
 
 
-def choose_zones(scope, selected=None, fingerprint=None):
+def choose_zones(scope, selected=None, fingerprint=None, *, auto=False):
     if fingerprint and fingerprint != scope['fingerprint']:
         raise RuntimeError('Firewall networks changed during authorization. Refresh network selection and retry.')
     if not scope['running']:
@@ -94,6 +151,8 @@ def choose_zones(scope, selected=None, fingerprint=None):
         return []
     available = {entry['name'] for entry in scope['zones']}
     if selected is None:
+        if auto and not fingerprint:
+            return sorted(available)
         if fingerprint or len(available) != 1:
             raise RuntimeError('Choose the network zones to allow in system setup before authorizing firewall access.')
         return sorted(available)
@@ -111,15 +170,23 @@ def evidence(scope, selected):
             'fingerprint': scope['fingerprint']}
 
 
+def _valid_saved_scope(saved):
+    return (
+        isinstance(saved, dict)
+        and type(saved.get('firewalld_running')) is bool
+        and isinstance(saved.get('zones'), list)
+        and isinstance(saved.get('observed_zones'), list)
+        and not any(not isinstance(name, str) or not ZONE.fullmatch(name)
+                    for name in saved['zones'] + saved['observed_zones'])
+        and (not saved['firewalld_running'] or bool(saved['zones']))
+    )
+
+
 def assess(scope, saved, executable=None, run=execute):
     """A previous success does not prove access on a newly introduced network."""
     if saved is None:
         return {'needs_attention': False, 'scope_current': None, 'message': ''}
-    if (not isinstance(saved, dict) or type(saved.get('firewalld_running')) is not bool
-            or not isinstance(saved.get('zones'), list) or not isinstance(saved.get('observed_zones'), list)
-            or any(not isinstance(name, str) or not ZONE.fullmatch(name)
-                   for name in saved['zones'] + saved['observed_zones'])
-            or (saved['firewalld_running'] and not saved['zones'])):
+    if not _valid_saved_scope(saved):
         return {'needs_attention': True, 'scope_current': False,
                 'message': 'Firewall access needs verification with the updated system setup.'}
     if saved['firewalld_running'] != scope['running']:
@@ -179,9 +246,27 @@ def saved_scope():
 
 def discover():
     try:
-        executable = _host_firewall_cmd() if _is_flatpak() else shutil.which('firewall-cmd')
+        flatpak = _is_flatpak()
+        executable = _host_firewall_cmd() if flatpak else shutil.which('firewall-cmd')
+        if executable:
+            _preflight_polkit_info(flatpak)
         current = snapshot(executable)
-        return {**current, **assess(current, saved_scope(), executable), 'available': True}
+        # Unprivileged --list-ports / --permanent --list-ports invoke
+        # org.fedoraproject.FirewallD1.config.info / .config, which prompt for
+        # an admin password on every subprocess under server Polkit profiles
+        # (e.g. openSUSE Tumbleweed). Only run port-list readback as host root.
+        verify_executable = executable if (not flatpak and os.geteuid() == 0) else None
+        return {**current, **assess(current, saved_scope(), verify_executable),
+                'available': True, 'polkit_restricted': False}
+    except AuthorizationError as exc:
+        try:
+            has_verified_scope = _valid_saved_scope(saved_scope())
+        except (OSError, ValueError):
+            has_verified_scope = False
+        return {'available': False, 'polkit_restricted': True, 'running': False, 'zones': [], 'fingerprint': '',
+                'needs_attention': not has_verified_scope,
+                'scope_current': None if has_verified_scope else False,
+                'message': str(exc)}
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-        return {'available': False, 'running': False, 'zones': [], 'fingerprint': '',
+        return {'available': False, 'polkit_restricted': False, 'running': False, 'zones': [], 'fingerprint': '',
                 'needs_attention': True, 'scope_current': False, 'message': str(exc)}

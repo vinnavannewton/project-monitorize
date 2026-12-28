@@ -78,7 +78,8 @@ Item {
                 backend.refreshFirewallScope()
             } else page.statusSucceeded = true
         }
-        if (!page.helperBusy && !page.helperInterrupted && status["firewall_scope_current"] === false && status["firewall_scope_message"])
+        if (!page.helperBusy && !page.helperInterrupted && status["firewall_scope_current"] === false && status["firewall_scope_message"] &&
+                !(status["firewall_scope_polkit_restricted"] === true && !page.completedActions["firewall"]))
             page.statusMessage = status["firewall_scope_message"]
         if (!page.helperBusy && !page.helperInterrupted && status["request_succeeded"] && kmsBridgeUnverified) {
             page.statusFailed = true
@@ -96,7 +97,8 @@ Item {
         firewallScope = scope
         if (waitingForScope) {
             waitingForScope = false
-            statusSucceeded = scope["scope_current"] === true
+            statusSucceeded = scope["scope_current"] === true ||
+                (scope["available"] === false && scope["needs_attention"] === false)
             if (!statusSucceeded) {
                 page.firewallRequested = true
                 statusMessage = scope["message"] || "Firewall access could not be verified. Review network selection and retry."
@@ -357,14 +359,17 @@ Item {
                     }
                 }
                 Text {
-                    visible: firewallCheck.checked && page.scopeLoaded && page.firewallScope["available"] === false
-                    text: page.firewallScope["message"] || "Could not inspect firewall networks."
-                    color: theme.errorText
+                    objectName: "firewallScopeErrorText"
+                    visible: !page.statusSucceeded && firewallCheck.checked && page.scopeLoaded && page.firewallScope["available"] === false
+                    text: page.firewallScope["polkit_restricted"] === true
+                          ? "System Polkit policy restricts reading firewall zones before approval. Active firewall zones will be detected and configured automatically after administrator approval."
+                          : (page.firewallScope["message"] || "Could not inspect firewall networks.")
+                    color: page.firewallScope["polkit_restricted"] === true ? theme.cardTextMuted : theme.errorText
                     wrapMode: Text.WordWrap
                     Layout.fillWidth: true
                 }
                 CustomButton {
-                    visible: firewallCheck.checked && page.scopeLoaded
+                    visible: !page.statusSucceeded && firewallCheck.checked && page.scopeLoaded
                     text: "Refresh networks"
                     primary: false
                     onClicked: {
@@ -485,8 +490,10 @@ Item {
                 enabled: setupAvailable && !helperBusy && !applying && !page.waitingForScope &&
                          (inputCheck.checked || firewallCheck.checked || (page.isFlatpak && kmsBridgeCheck.checked)) &&
                          (!firewallCheck.checked || typeof backend.refreshFirewallScope !== "function" ||
-                          (page.scopeLoaded && page.firewallScope["available"] === true &&
-                           (!page.firewallScope["running"] || page.selectedZones.length > 0)))
+                          (page.scopeLoaded &&
+                           (page.firewallScope["polkit_restricted"] === true ||
+                            (page.firewallScope["available"] === true &&
+                             (!page.firewallScope["running"] || page.selectedZones.length > 0)))))
                 onClicked: {
                     page.setupActions = Number(inputCheck.checked) + Number(firewallCheck.checked)
                                         + Number(page.isFlatpak && kmsBridgeCheck.checked)

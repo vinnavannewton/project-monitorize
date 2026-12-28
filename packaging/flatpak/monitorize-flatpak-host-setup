@@ -275,6 +275,7 @@ def enable_firewall(
     zones: list[str] | None = None,
     fingerprint: str | None = None,
     evidence: dict | None = None,
+    auto_zones: bool = False,
 ) -> str:
     messages: list[str] = []
     scope_module = load_asset_module(assets_dir, "firewall_scope")
@@ -293,7 +294,9 @@ def enable_firewall(
     firewall_cmd = command_path("/usr/bin/firewall-cmd", "/usr/sbin/firewall-cmd")
     scope = scope_module.snapshot(firewall_cmd, command_result)
     firewalld_active = scope["running"]
-    selected = scope_module.choose_zones(scope, zones, fingerprint)
+    selected = (scope_module.choose_zones(scope, zones, fingerprint, auto=True)
+                if auto_zones
+                else scope_module.choose_zones(scope, zones, fingerprint))
     if evidence is not None:
         evidence.update(scope_module.evidence(scope, selected))
 
@@ -504,6 +507,7 @@ def main() -> int:
     parser.add_argument("--firewall", action="store_true", help="Allow Monitorize through an active firewall")
     parser.add_argument("--firewall-zone", action="append", help="Explicit firewalld network scope")
     parser.add_argument("--firewall-context", help="Network snapshot fingerprint shown before authorization")
+    parser.add_argument("--firewall-auto-zones", action="store_true", help="Detect and allow active firewalld zones automatically")
     parser.add_argument("--kms-bridge", action="store_true", help="Install host monitorize-kms-bridge helper")
     parser.add_argument("--remove-kms-bridge", action="store_true", help="Remove host monitorize-kms-bridge helper")
     parser.add_argument("--recover-networkmanager", action="store_true", help="Start the configured NetworkManager service")
@@ -514,8 +518,10 @@ def main() -> int:
     parser.add_argument("--request-id", help="First-run request identity supplied by the desktop")
     args = parser.parse_args()
 
-    if (args.firewall_zone or args.firewall_context) and not args.firewall:
+    if (args.firewall_zone or args.firewall_context or args.firewall_auto_zones) and not args.firewall:
         parser.error("Firewall network scope requires --firewall.")
+    if args.firewall_auto_zones and (args.firewall_zone or args.firewall_context):
+        parser.error("--firewall-auto-zones cannot be combined with explicit firewall zones or context.")
     if args.request_id is not None and (
         len(args.request_id) != 32 or any(char not in "0123456789abcdef" for char in args.request_id)
     ):
@@ -571,6 +577,14 @@ def main() -> int:
             firewall_evidence: dict = {}
 
             def configure_firewall():
+                if args.firewall_auto_zones:
+                    return enable_firewall(
+                        assets_dir,
+                        args.firewall_zone,
+                        args.firewall_context,
+                        firewall_evidence,
+                        auto_zones=True,
+                    )
                 return enable_firewall(assets_dir, args.firewall_zone, args.firewall_context, firewall_evidence)
 
             selected.append(("firewall", configure_firewall))

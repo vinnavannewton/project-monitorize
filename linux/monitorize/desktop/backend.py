@@ -376,6 +376,7 @@ class MonitorizeBackend(QObject):
         self._firewall_scope_generation = 0
         self._system_setup_attention = ''
         self._firewall_scope_monitor = False
+        self._firewall_scope_poll_paused = False
         self._firewallScopeWorkerFinished.connect(self._finish_firewall_scope)
         from monitorize.desktop.incoming_pairing import IncomingPairing
         self._incoming_pairing = IncomingPairing(self)
@@ -1546,6 +1547,7 @@ class MonitorizeBackend(QObject):
         return {**get_system_setup_status(),
                 'firewall_scope_current': self._firewall_scope_status.get('scope_current'),
                 'firewall_scope_checking': self._firewall_scope_busy,
+                'firewall_scope_polkit_restricted': bool(self._firewall_scope_status.get('polkit_restricted')),
                 'firewall_scope_message': self._firewall_scope_status.get('message', '')}
 
     @pyqtProperty(str, notify=systemSetupAttentionChanged)
@@ -1559,10 +1561,10 @@ class MonitorizeBackend(QObject):
     def _refresh_firewall_scope(self, *, force=False):
         if self._closing or self._firewall_scope_busy:
             return
-        if not force and time.monotonic() - self._firewall_scope_checked_at < 15:
+        if not force and (self._firewall_scope_poll_paused
+                          or time.monotonic() - self._firewall_scope_checked_at < 15):
             return
         self._firewall_scope_busy = True
-        self._firewall_scope_checked_at = time.monotonic()
         generation = self._firewall_scope_generation
         def work():
             from monitorize.platform.firewall_scope import discover
@@ -1576,13 +1578,20 @@ class MonitorizeBackend(QObject):
     @pyqtSlot(int, object)
     def _finish_firewall_scope(self, generation, result):
         self._firewall_scope_busy = False
+        self._firewall_scope_checked_at = time.monotonic()
         if self._closing:
             return
         if generation != self._firewall_scope_generation:
-            self._refresh_firewall_scope(force=True)
+            if not self.systemSetupRunning:
+                self._refresh_firewall_scope(force=True)
             return
         self._firewall_scope_status = result
-        self._firewall_scope_monitor = True
+        if result.get('available'):
+            self._firewall_scope_poll_paused = False
+            self._firewall_scope_monitor = result.get('scope_current') is not None
+        else:
+            self._firewall_scope_poll_paused = True
+            self._firewall_scope_monitor = False
         message = result.get('message', '') if result.get('needs_attention') else ''
         if message != self._system_setup_attention:
             self._system_setup_attention = message
@@ -1593,13 +1602,20 @@ class MonitorizeBackend(QObject):
     @pyqtSlot(bool, bool, 'QVariantList', bool)
     def startScopedSystemSetup(self, enable_input, enable_firewall, zones, enable_kms_bridge=False):
         scope = self._firewall_scope_status
-        if enable_firewall and (self._firewall_scope_busy or not scope.get('available')):
-            self.systemSetupFinished.emit({'success': False, 'message': 'Wait for the current firewall network check, then retry.'})
+        polkit_restricted = bool(scope.get('polkit_restricted')) and not scope.get('available')
+        if enable_firewall and (self._firewall_scope_busy or (not scope.get('available') and not polkit_restricted)):
+            message = ('Wait for the current firewall network check, then retry.'
+                       if self._firewall_scope_busy
+                       else scope.get('message') or 'Wait for the current firewall network check, then retry.')
+            self.systemSetupFinished.emit({'success': False, 'message': message})
             return
-        kwargs = {
-            '_firewall_zones': zones,
-            '_firewall_context': scope.get('fingerprint') if enable_firewall else None,
-        }
+        if enable_firewall and polkit_restricted:
+            kwargs = {'_firewall_auto_zones': True}
+        else:
+            kwargs = {
+                '_firewall_zones': zones,
+                '_firewall_context': scope.get('fingerprint') if enable_firewall else None,
+            }
         if enable_kms_bridge:
             kwargs['_enable_kms_bridge'] = True
         self.startSystemSetup(enable_input, enable_firewall, **kwargs)
@@ -1650,7 +1666,8 @@ class MonitorizeBackend(QObject):
     @pyqtSlot(bool, bool)
     @pyqtSlot(bool, bool, bool)
     def startSystemSetup(self, enable_input: bool, enable_firewall: bool, enable_vkms=False, *,
-                         _firewall_zones=None, _firewall_context=None, _enable_kms_bridge=False):
+                         _firewall_zones=None, _firewall_context=None, _firewall_auto_zones=False,
+                         _enable_kms_bridge=False):
         if self.systemSetupRunning or self.applyingConfiguration:
             self.systemSetupFinished.emit({'success':False,'message':'Wait for the current setup operation to finish.'})
             return
@@ -1658,6 +1675,10 @@ class MonitorizeBackend(QObject):
             command, error = system_setup_command(enable_input, enable_firewall,
                 firewall_zones=_firewall_zones if enable_firewall else None,
                 firewall_context=_firewall_context,
+                enable_kms_bridge=_enable_kms_bridge)
+        elif _firewall_auto_zones:
+            command, error = system_setup_command(enable_input, enable_firewall,
+                firewall_auto_zones=enable_firewall,
                 enable_kms_bridge=_enable_kms_bridge)
         else:
             command, error = (system_setup_command(enable_input, enable_firewall, True,
@@ -3208,14 +3229,15 @@ class MonitorizeBackend(QObject):
         return load_general_settings().get("minimize_to_tray", False)
 
     def _check_network_ip(self):
-        if not self._firewall_scope_monitor and self._system_setup_decided:
-            from monitorize.platform.firewall_scope import saved_scope
-            try:
-                self._firewall_scope_monitor = saved_scope() is not None
-            except (OSError, ValueError):
-                self._firewall_scope_monitor = True
-        if self._firewall_scope_monitor and not self.systemSetupRunning:
-            self._refresh_firewall_scope()
+        if not self._firewall_scope_poll_paused:
+            if not self._firewall_scope_monitor and self._system_setup_decided:
+                from monitorize.platform.firewall_scope import saved_scope
+                try:
+                    self._firewall_scope_monitor = saved_scope() is not None
+                except (OSError, ValueError):
+                    self._firewall_scope_monitor = True
+            if self._firewall_scope_monitor and not self.systemSetupRunning:
+                self._refresh_firewall_scope()
         current = get_local_ip()
         if current != self._local_ip:
             self._local_ip = current

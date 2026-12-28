@@ -182,15 +182,26 @@ def apply_setup(*, input_access=False, firewall=False, firewall_zones=None,
     response = {}
     if selected:
         scope = firewall_scope.discover() if firewall else None
-        if scope and not scope['available']:
+        polkit_restricted = bool(scope and not scope['available'] and scope.get('polkit_restricted'))
+        if scope and not scope['available'] and not polkit_restricted:
             return _failure(scope['message'] or 'Could not verify firewall networks.')
-        try:
-            zones = firewall_scope.choose_zones(scope, firewall_zones) if scope else None
-        except (RuntimeError, ValueError) as exc:
-            return _failure(str(exc))
+        if polkit_restricted:
+            if firewall_zones is not None and (not isinstance(firewall_zones, (list, tuple)) or not firewall_zones):
+                return _failure('Select at least one firewall network zone.')
+            zones = firewall_zones
+            firewall_context = None
+            auto_zones = firewall_zones is None
+        else:
+            try:
+                zones = firewall_scope.choose_zones(scope, firewall_zones) if scope else None
+            except (RuntimeError, ValueError) as exc:
+                return _failure(str(exc))
+            firewall_context = scope['fingerprint'] if scope else None
+            auto_zones = False
         command, error = system_setup.system_setup_command(
             input_access, firewall, vkms and not flatpak, firewall_zones=zones,
-            firewall_context=scope['fingerprint'] if scope else None,
+            firewall_context=firewall_context,
+            firewall_auto_zones=auto_zones,
             enable_kms_bridge=bool(flatpak and kms_binary),
         )
         if flatpak:

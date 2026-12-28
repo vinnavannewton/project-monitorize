@@ -85,6 +85,138 @@ class UiAsyncTest(unittest.TestCase):
             backend.startScopedSystemSetup(False, True, ['home'])
             start.assert_called_once_with(False, True, _firewall_zones=['home'], _firewall_context='b' * 64)
 
+    def test_firewall_scope_cooldown_measured_from_completion(self):
+        backend = self.make_backend()
+        backend._system_setup_decided = True
+        backend._firewall_scope_monitor = True
+        queued = []
+        now = [100.0]
+        ok_result = dict(available=True, running=True, zones=[], fingerprint='a' * 64,
+                         scope_current=True, needs_attention=False, message='')
+        with patch.object(backend._background_executor, 'submit', side_effect=lambda work: queued.append(work)), \
+             patch('monitorize.platform.firewall_scope.discover', return_value=ok_result), \
+             patch('monitorize.desktop.backend.time.monotonic', side_effect=lambda: now[0]), \
+             patch('monitorize.desktop.backend.get_local_ip', return_value='127.0.0.1'):
+            backend._check_network_ip()
+            self.assertEqual(len(queued), 1)
+            # Simulate a slow 15s discovery (e.g. inactive daemon retry)
+            now[0] = 115.0
+            queued.pop(0)()
+            # 5s later (20s since start, only 5s since completion): must NOT re-trigger
+            now[0] = 120.0
+            backend._check_network_ip()
+            self.assertEqual(len(queued), 0, 'Cooldown was measured from start instead of completion')
+            # 15s after completion: allowed to poll again
+            now[0] = 130.0
+            backend._check_network_ip()
+            self.assertEqual(len(queued), 1)
+
+    def test_firewall_scope_does_not_enable_monitor_without_saved_scope(self):
+        backend = self.make_backend()
+        queued = []
+        unconfigured = dict(available=True, running=True, zones=[], fingerprint='a' * 64,
+                            scope_current=None, needs_attention=False, message='')
+        with patch.object(backend._background_executor, 'submit', side_effect=lambda work: queued.append(work)), \
+             patch('monitorize.platform.firewall_scope.discover', return_value=unconfigured):
+            backend.refreshFirewallScope()
+            queued.pop(0)()
+        self.assertFalse(backend._firewall_scope_monitor)
+        self.assertFalse(backend._firewall_scope_poll_paused)
+
+    def test_firewall_scope_failure_pauses_background_polling_until_explicit_refresh(self):
+        backend = self.make_backend()
+        backend._system_setup_decided = True
+        queued = []
+        now = [100.0]
+        failed = dict(available=False, running=False, zones=[], fingerprint='',
+                      scope_current=False, needs_attention=True, message='Authorization failed')
+        recovered = dict(available=True, running=True, zones=[], fingerprint='a' * 64,
+                         scope_current=True, needs_attention=False, message='')
+        saved = dict(firewalld_running=True, zones=['public'], observed_zones=['public'], fingerprint='a' * 64)
+        with patch.object(backend._background_executor, 'submit', side_effect=lambda work: queued.append(work)), \
+             patch('monitorize.platform.firewall_scope.saved_scope', return_value=saved), \
+             patch('monitorize.desktop.backend.time.monotonic', side_effect=lambda: now[0]), \
+             patch('monitorize.desktop.backend.get_local_ip', return_value='127.0.0.1'):
+            with patch('monitorize.platform.firewall_scope.discover', return_value=failed):
+                backend._check_network_ip()
+                self.assertEqual(len(queued), 1)
+                queued.pop(0)()
+            self.assertTrue(backend._firewall_scope_poll_paused)
+            self.assertFalse(backend._firewall_scope_monitor)
+            self.assertEqual(backend.systemSetupAttention, 'Authorization failed')
+
+            # Subsequent timer ticks (even well past 15s) must NOT loop-poll
+            now[0] = 200.0
+            with patch('monitorize.platform.firewall_scope.discover', return_value=failed):
+                backend._check_network_ip()
+                self.assertEqual(len(queued), 0, 'Background polling continued after discovery failure')
+
+            # Explicit user refresh still works and resumes monitoring on success
+            with patch('monitorize.platform.firewall_scope.discover', return_value=recovered):
+                backend.refreshFirewallScope()
+                self.assertEqual(len(queued), 1)
+                queued.pop(0)()
+            self.assertFalse(backend._firewall_scope_poll_paused)
+            self.assertTrue(backend._firewall_scope_monitor)
+            self.assertEqual(backend.systemSetupAttention, '')
+
+    def test_stale_firewall_discovery_does_not_retrigger_while_system_setup_running(self):
+        backend = self.make_backend()
+        queued = []
+        published = []
+        backend.firewallScopeReady.connect(published.append)
+        stale_result = dict(available=True, running=True, zones=[], fingerprint='a' * 64,
+                            scope_current=True, needs_attention=False, message='')
+        with patch.object(backend._background_executor, 'submit', side_effect=lambda work: queued.append(work)), \
+             patch('monitorize.platform.firewall_scope.discover', return_value=stale_result):
+            backend.refreshFirewallScope()
+            self.assertEqual(len(queued), 1)
+            # Simulate system setup starting while the prior discovery is still in flight
+            backend._firewall_scope_generation += 1
+            backend._system_setup_process = object()
+            try:
+                queued.pop(0)()
+            finally:
+                backend._system_setup_process = None
+        self.assertFalse(published, 'Stale discovery result was published during active system setup')
+        self.assertEqual(len(queued), 0, 'Stale discovery spawned a concurrent probe while system setup was running')
+        self.assertFalse(backend._firewall_scope_busy)
+
+    def test_polkit_restricted_discovery_with_saved_receipt_pauses_polling_without_banner(self):
+        from monitorize.platform.firewall_scope import AUTHORIZATION_DENIED_MESSAGE
+        backend = self.make_backend()
+        backend._system_setup_decided = True
+        queued = []
+        failures = []
+        backend.systemSetupFinished.connect(failures.append)
+        now = [100.0]
+        restricted = dict(available=False, polkit_restricted=True, running=False, zones=[], fingerprint='',
+                          scope_current=None, needs_attention=False,
+                          message=AUTHORIZATION_DENIED_MESSAGE)
+        saved = dict(firewalld_running=True, zones=['public'], observed_zones=['public'], fingerprint='a' * 64)
+        with patch.object(backend._background_executor, 'submit', side_effect=lambda work: queued.append(work)), \
+             patch('monitorize.platform.firewall_scope.saved_scope', return_value=saved), \
+             patch('monitorize.platform.firewall_scope.discover', return_value=restricted), \
+             patch('monitorize.desktop.backend.time.monotonic', side_effect=lambda: now[0]), \
+             patch('monitorize.desktop.backend.get_local_ip', return_value='127.0.0.1'):
+            backend._check_network_ip()
+            self.assertEqual(len(queued), 1)
+            queued.pop(0)()
+            self.assertTrue(backend._firewall_scope_poll_paused)
+            self.assertFalse(backend._firewall_scope_monitor)
+            self.assertEqual(backend.systemSetupAttention, '')
+
+            # Background timer ticks must stay paused
+            now[0] = 200.0
+            backend._check_network_ip()
+            self.assertEqual(len(queued), 0)
+
+            # Re-authorizing firewall under Polkit restriction uses root auto-zone detection
+            with patch.object(backend, 'startSystemSetup') as start:
+                backend.startScopedSystemSetup(False, True, ['public'])
+                start.assert_called_once_with(False, True, _firewall_auto_zones=True)
+            self.assertEqual(failures, [])
+
     def test_preset_waits_for_vkms_cleanup_and_stop_cancels_restart(self):
         backend = self.make_backend()
         backend.streaming._vkms_retiring = {"holder": {"slot":"mon2"}}
@@ -519,6 +651,39 @@ class UiAsyncTest(unittest.TestCase):
         self.assertEqual(writes, [])
         self.assertTrue(persist.call_args.args[1]["enable_audio"])
         self.assertFalse(backend.sunshineChoicesSaving)
+
+    def test_start_scoped_system_setup_allows_polkit_restricted_auto_zones(self):
+        backend = self.make_backend()
+        backend._firewall_scope_busy = False
+        backend._firewall_scope_status = {
+            "available": False,
+            "polkit_restricted": True,
+            "running": False,
+            "zones": [],
+            "fingerprint": "",
+            "needs_attention": True,
+            "scope_current": False,
+            "message": "Restricted by Polkit",
+        }
+        finished = []
+        backend.systemSetupFinished.connect(finished.append)
+        with patch.object(backend, "startSystemSetup") as start:
+            backend.startScopedSystemSetup(True, True, [])
+        self.assertEqual(finished, [])
+        start.assert_called_once_with(True, True, _firewall_auto_zones=True)
+
+        # Non-Polkit discovery failure must still block scoped firewall setup
+        backend._firewall_scope_status = {
+            "available": False,
+            "polkit_restricted": False,
+            "message": "flatpak-spawn failed",
+        }
+        with patch.object(backend, "startSystemSetup") as start:
+            backend.startScopedSystemSetup(False, True, [])
+        start.assert_not_called()
+        self.assertEqual(len(finished), 1)
+        self.assertFalse(finished[0]["success"])
+        self.assertIn("flatpak-spawn failed", finished[0]["message"])
 
 
 if __name__ == "__main__":

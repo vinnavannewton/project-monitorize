@@ -267,7 +267,7 @@ def firewall_policy_module():
     return load_setup_module('firewall_policy', 'linux/monitorize/platform/firewall_policy.py')
 
 
-def enable_firewall(zones=None, fingerprint=None, evidence=None):
+def enable_firewall(zones=None, fingerprint=None, evidence=None, auto_zones=False):
     # Explicit ports avoid stale/shadowed service XML and never require a global
     # reload, which would destroy unrelated runtime-only configuration.
     messages = []
@@ -287,7 +287,9 @@ def enable_firewall(zones=None, fingerprint=None, evidence=None):
     scope_module = firewall_scope_module()
     scope = scope_module.snapshot(firewall_cmd, command_result)
     firewalld_active = scope['running']
-    selected = scope_module.choose_zones(scope, zones, fingerprint)
+    selected = (scope_module.choose_zones(scope, zones, fingerprint, auto=True)
+                if auto_zones
+                else scope_module.choose_zones(scope, zones, fingerprint))
     if evidence is not None:
         evidence.update(scope_module.evidence(scope, selected))
     if firewall_cmd:
@@ -360,6 +362,7 @@ def main():
     parser.add_argument('--request-id', help='first-run request identity supplied by the desktop')
     parser.add_argument('--firewall-zone', action='append', help='explicit firewalld network scope')
     parser.add_argument('--firewall-context', help='network snapshot fingerprint shown before authorization')
+    parser.add_argument('--firewall-auto-zones', action='store_true', help='detect and allow active firewalld zones automatically')
     parser.add_argument('--unattended-vkms', action='store_true')
     parser.add_argument('--remote-login', choices=('enable','enable-live','enable-flatpak','enable-live-flatpak',
         'enable-compositor','enable-compositor-flatpak',
@@ -372,8 +375,10 @@ def main():
     if args.terminal and not (args.remote_login or args.kms_binary
                               or args.recover_networkmanager or args.recover_host or args.restart_host):
         parser.error('Select a supported administrator action for terminal authorization.')
-    if (args.firewall_zone or args.firewall_context) and not args.firewall:
+    if (args.firewall_zone or args.firewall_context or args.firewall_auto_zones) and not args.firewall:
         parser.error('Firewall network scope requires --firewall.')
+    if args.firewall_auto_zones and (args.firewall_zone or args.firewall_context):
+        parser.error('--firewall-auto-zones cannot be combined with explicit firewall zones or context.')
     if args.request_id is not None and (len(args.request_id) != 32 or
             any(char not in '0123456789abcdef' for char in args.request_id)):
         parser.error('Invalid setup request identity.')
@@ -457,6 +462,8 @@ def main():
     if args.firewall:
         firewall_evidence = {}
         def configure_firewall():
+            if args.firewall_auto_zones:
+                return enable_firewall(args.firewall_zone, args.firewall_context, firewall_evidence, auto_zones=True)
             return enable_firewall(args.firewall_zone, args.firewall_context, firewall_evidence)
         selected.append(('firewall', configure_firewall))
     try:

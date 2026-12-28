@@ -29,6 +29,7 @@ _FLATPAK_SETUP_FLAGS = frozenset((
     '--firewall',
     '--firewall-zone',
     '--firewall-context',
+    '--firewall-auto-zones',
     '--kms-bridge',
     '--request-id',
 ))
@@ -170,6 +171,8 @@ def setup_helper_command(arguments):
             valid = 'FIRST_RUN_SETUP_PROTOCOL = 2' in HELPER.read_text()
             if '--firewall' in arguments:
                 valid = valid and 'FIREWALL_SCOPE_PROTOCOL = 1' in HELPER.read_text()
+                if '--firewall-auto-zones' in arguments:
+                    valid = valid and '--firewall-auto-zones' in HELPER.read_text()
             for module in ('setup_state.py', 'input_access.py', 'firewall_scope.py', 'firewall_policy.py', 'system_recovery.py'):
                 module_info = HELPER.with_name(module).lstat()
                 valid = valid and (stat.S_ISREG(module_info.st_mode) and module_info.st_uid == 0
@@ -416,7 +419,8 @@ def apply_system_setup(enable_input: bool, enable_firewall: bool) -> dict[str, o
 
 
 def system_setup_command(enable_input: bool, enable_firewall: bool, enable_vkms=False, *, request_id=None,
-                         firewall_zones=None, firewall_context=None, enable_kms_bridge=False):
+                         firewall_zones=None, firewall_context=None, firewall_auto_zones=False,
+                         enable_kms_bridge=False):
     """Build the fixed privileged command without starting it."""
     if not enable_input and not enable_firewall and not enable_vkms and not enable_kms_bridge:
         return None, {"success": False, "message": "Select at least one system setup action."}
@@ -425,6 +429,10 @@ def system_setup_command(enable_input: bool, enable_firewall: bool, enable_vkms=
     if enable_firewall:options.append('--firewall')
     if enable_vkms:options.append('--unattended-vkms')
     if enable_kms_bridge:options.append('--kms-bridge')
+    if firewall_auto_zones:
+        if not enable_firewall or firewall_zones is not None or firewall_context:
+            return None, {'success': False, 'message': 'Invalid firewall network selection.'}
+        options.append('--firewall-auto-zones')
     if firewall_zones is not None:
         from monitorize.platform.firewall_scope import ZONE
         if (not enable_firewall or not isinstance(firewall_zones, (list, tuple))

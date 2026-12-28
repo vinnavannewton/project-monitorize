@@ -36,6 +36,34 @@ class HostSetupTest(unittest.TestCase):
             self.assertEqual(command[-1], run.call_args.kwargs['request_id'])
             save.assert_called_once_with(system_setup_decided=True)
 
+    def test_setup_allows_polkit_restricted_firewall_with_auto_or_explicit_zones(self):
+        scope = {'available': False, 'polkit_restricted': True, 'running': False, 'zones': [], 'fingerprint': '',
+                 'message': 'Restricted by Polkit'}
+        helper = str(system_setup.HELPER)
+        receipt = {'success': True, 'actions': {'firewall': {'success': True}}}
+        with patch.object(host_setup.firewall_scope, 'discover', return_value=scope), \
+             patch.object(system_setup, 'setup_helper_command', side_effect=lambda arguments: (
+                 ['/usr/bin/pkexec', '--disable-internal-agent', helper, *arguments], None
+             )), patch.object(host_setup, '_run_installed', return_value=receipt) as run, \
+             patch('monitorize.config.settings.save_general_settings'):
+            self.assertEqual(host_setup.apply_setup(firewall=True), receipt)
+            command = run.call_args.args[1]
+            self.assertEqual(command[:2], ['--firewall', '--firewall-auto-zones'])
+            self.assertNotIn('--firewall-zone', command)
+            self.assertNotIn('--firewall-context', command)
+
+            self.assertEqual(host_setup.apply_setup(firewall=True, firewall_zones=['public']), receipt)
+            explicit_cmd = run.call_args.args[1]
+            self.assertEqual(explicit_cmd[:3], ['--firewall', '--firewall-zone', 'public'])
+            self.assertNotIn('--firewall-auto-zones', explicit_cmd)
+            self.assertNotIn('--firewall-context', explicit_cmd)
+
+            run.reset_mock()
+            empty = host_setup.apply_setup(firewall=True, firewall_zones=[])
+            self.assertFalse(empty['success'])
+            self.assertIn('Select at least one', empty['message'])
+            run.assert_not_called()
+
     def test_terminal_runner_preserves_setup_receipts_and_enables_the_text_agent(self):
         request = 'a' * 32
         receipt = {'protocol': 2, 'request_id': request, 'success': True}
