@@ -166,7 +166,7 @@ if (( ! offline )); then
                 dh-python dpkg-dev fakeroot git glslang-tools \
                 libboost-filesystem-dev libboost-locale-dev libboost-log-dev \
                 libboost-program-options-dev libcap-dev libcap2-bin libcurl4-openssl-dev \
-                libdrm-dev libevdev-dev libgbm-dev libglib2.0-dev libminiupnpc-dev \
+                libdrm-dev libevdev-dev libgbm-dev libglib2.0-dev libicu-dev libminiupnpc-dev \
                 libnuma-dev libopus-dev libpipewire-0.3-dev libpulse-dev libssl-dev \
                 libva-dev libvdpau-dev libvulkan-dev libwayland-dev libx11-dev \
                 libxcb1-dev libxcb-shm0-dev libxcb-xfixes0-dev libxcursor-dev \
