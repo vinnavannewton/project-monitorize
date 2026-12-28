@@ -7,7 +7,7 @@
 %bcond_without cuda
 
 Name:           monitorize
-Version:        0.43
+Version:        0.43.1
 Release:        1%{?dist}
 Summary:        Sunshine-backed virtual displays for Moonlight clients
 
@@ -372,6 +372,9 @@ fi
 
 
 %changelog
+* Mon Dec 28 2026 Monitorize contributors <noreply@example.com> - 0.43.1-1
+- Release Monitorize 0.43.1.
+
 * Mon Dec 28 2026 Monitorize contributors <noreply@example.com> - 0.43-1
 - Release Monitorize 0.43.
 

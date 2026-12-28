@@ -11,7 +11,7 @@
 %global _firewalld_dir %{_prefix}/lib/firewalld
 
 Name:           monitorize
-Version:        0.43
+Version:        0.43.1
 Release:        0
 Summary:        Sunshine-backed virtual displays for Moonlight clients
 License:        GPL-3.0-only
@@ -360,6 +360,9 @@ fi
 %{_modulesloaddir}/monitorize.conf
 
 %changelog
+* Mon Dec 28 2026 Monitorize contributors <noreply@example.com> - 0.43.1-0
+- Release Monitorize 0.43.1.
+
 * Mon Dec 28 2026 Monitorize contributors <noreply@example.com> - 0.43-0
 - Release Monitorize 0.43.
 
