@@ -17,7 +17,7 @@ repo = "https://github.com/vinnavannewton/monitorize-sunshine.git"
 [boost]
 # renovate: datasource=github-release-attachments depName=boostorg/boost
 # versioning=regex:^boost-(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?<prerelease>\.[A-Za-z0-9.-]+)?$
-tag = "boost-1.92.0"
+tag = "boost-1.93.0"
 version = "1.92.0"
 sha256 = "9bed76128d4e46755dbe818487788c6fceb6f72b378f4daa49b7e1e600d9088d"
 url_template = "https://github.com/boostorg/boost/releases/download/boost-{version}/boost-{version}-cmake.tar.xz"
