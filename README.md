@@ -171,6 +171,15 @@ https://github.com/vinnavannewton/monitorize-vkms/wiki
 
 </details>
 
+## Installation
+
+- [Fedora](https://github.com/vinnavannewton/project-monitorize/wiki/Fedora-installation)
+- [Arch Linux](https://github.com/vinnavannewton/project-monitorize/wiki/Arch-installation)
+- [Ubuntu](https://github.com/vinnavannewton/project-monitorize/wiki/Ubuntu-installation)
+- [openSUSE Tumbleweed](https://github.com/vinnavannewton/project-monitorize/wiki/openSUSE-Tumbleweed-installation)
+- [Immutable / Other Distros (Flatpak)](https://github.com/vinnavannewton/project-monitorize/wiki/Immutable-and-Other-Distros-installation)
+- [NixOS / Nix(Unmaintained)](https://github.com/vinnavannewton/project-monitorize/wiki/Nix-installation)
+
 ## Features
 
 - Create and manage up to two virtual displays.
@@ -210,15 +219,6 @@ Requires [Monitorize VKMS](https://github.com/vinnavannewton/monitorize-vkms).
 | GDM (Wayland)                  | Existing display            |
 | LightDM (X11, Slick Greeter)   | Existing display            |
 | Other login managers           | Unsupported                 |
-
-## Installation
-
-- [Fedora](https://github.com/vinnavannewton/project-monitorize/wiki/Fedora-installation)
-- [Arch Linux](https://github.com/vinnavannewton/project-monitorize/wiki/Arch-installation)
-- [Ubuntu](https://github.com/vinnavannewton/project-monitorize/wiki/Ubuntu-installation)
-- [openSUSE Tumbleweed](https://github.com/vinnavannewton/project-monitorize/wiki/openSUSE-Tumbleweed-installation)
-- [Immutable / Other Distros (Flatpak)](https://github.com/vinnavannewton/project-monitorize/wiki/Immutable-and-Other-Distros-installation)
-- [NixOS / Nix(Unmaintained)](https://github.com/vinnavannewton/project-monitorize/wiki/Nix-installation)
 
 ## Contributing
 
