@@ -804,7 +804,11 @@ Rectangle {
         Connections {
             target: firstRunSetupLoader.item
             ignoreUnknownSignals: true
-            function onConfigurationSaved() { setupActivationDialog.open() }
+            function onConfigurationSaved() {
+                if (firstRunSetupLoader.item && firstRunSetupLoader.item.logoutRequired) {
+                    setupActivationDialog.open()
+                }
+            }
             function onSetupCompleted() { firstRunSetupPopup.close() }
             function onCancellationRequested() { firstRunCancelPopup.open() }
         }

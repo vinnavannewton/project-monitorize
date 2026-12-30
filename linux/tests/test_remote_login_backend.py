@@ -103,3 +103,62 @@ class BackendTests(unittest.TestCase):
             capture_output=True,text=True,timeout=20)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('duplicate-launch guards passed',result.stdout)
+
+    def test_remote_login_runtime_queues_start_while_poll_busy_and_stop_preempts(self):
+        program = r'''
+import threading
+from PyQt6.QtCore import QEventLoop, QTimer
+from PyQt6.QtWidgets import QApplication
+from monitorize.desktop.remote_login_runtime import RemoteLoginRuntime
+
+app = QApplication([])
+poll_entered = threading.Event()
+poll_release = threading.Event()
+calls = []
+
+class FakeParticipant:
+    def poll(self):
+        calls.append('poll')
+        poll_entered.set()
+        poll_release.wait(2.0)
+        return {'state': 'waiting_for_desktop', 'capture_ready': False}
+    def start(self, *args, **kwargs):
+        calls.append('start')
+        return {'state': 'desktop_available', 'capture_ready': True}
+    def stop(self):
+        calls.append('stop')
+        return {'state': 'stopped', 'capture_ready': False}
+    def close(self):
+        pass
+
+rt = RemoteLoginRuntime(None, participant=FakeParticipant(), enabled=True)
+rt.timer.stop()
+rt.poll()
+assert poll_entered.wait(2.0)
+assert rt.busy
+rt.start()
+poll_release.set()
+loop = QEventLoop()
+QTimer.singleShot(300, loop.quit)
+loop.exec()
+assert calls == ['poll', 'start'], calls
+
+poll_entered.clear(); poll_release.clear(); calls.clear()
+rt.poll()
+assert poll_entered.wait(2.0)
+rt.start()
+rt.stop()
+poll_release.set()
+loop2 = QEventLoop()
+QTimer.singleShot(300, loop2.quit)
+loop2.exec()
+assert 'start' not in calls and 'stop' in calls, calls
+rt.close()
+'''
+        result = subprocess.run(
+            [sys.executable, '-c', program],
+            cwd=Path(__file__).resolve().parents[2],
+            env=dict(os.environ, PYTHONPATH='linux', QT_QPA_PLATFORM='offscreen', QT_QUICK_BACKEND='software', PYTHONDONTWRITEBYTECODE='1'),
+            capture_output=True, text=True, timeout=20,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

@@ -84,7 +84,7 @@ Item {
                     page.loginAfterBootDisable = -1
                 }
                 if (result.success && result.request_completed) {
-                    if (!page.bootStatus.enabled && page.loginAfterBootDisable >= 0) {
+                    if (!result.autostart_applied && !page.bootStatus.enabled && page.loginAfterBootDisable >= 0) {
                         let error = backend.setAutostartEnabled(page.loginAfterBootDisable === 1)
                         if (error.length > 0) page.settingsError = error
                         page.refreshStartup()
@@ -105,7 +105,7 @@ Item {
             page.settingsError = result.success ? "" : (result.message || "Startup setup failed.")
             page.startupNotice = page.startupResultMessage(result)
             page.refreshStartup()
-            if (result.success && !page.bootStatus.enabled && page.loginAfterBootDisable >= 0) {
+            if (result.success && !result.autostart_applied && !page.bootStatus.enabled && page.loginAfterBootDisable >= 0) {
                 let error = backend.setAutostartEnabled(page.loginAfterBootDisable === 1)
                 if (error.length > 0) page.settingsError = error
                 page.refreshStartup()
@@ -131,7 +131,7 @@ Item {
         if (mode === 2 || bootStatus.enabled === true) {
             loginAfterBootDisable = mode === 2 ? -1 : mode
             pendingBootAction = mode === 2 ? 1 : 0
-            backend.queueBootStartupChange(mode === 2)
+            backend.queueBootStartupChange(mode === 2, loginAfterBootDisable)
         } else {
             settingsError = backend.setAutostartEnabled(mode === 1)
             refreshStartup()

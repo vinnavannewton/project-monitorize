@@ -389,4 +389,49 @@ engine.deleteLater();app.processEvents()
         result = subprocess.run([sys.executable, '-c', program], env=env, capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_rerun_setup_does_not_auto_lock_on_prior_receipt(self):
+        program = r'''
+from pathlib import Path
+from PyQt6.QtCore import QObject, QUrl, pyqtSignal, pyqtSlot
+from PyQt6.QtWidgets import QApplication
+from PyQt6.QtQml import QQmlApplicationEngine
+app = QApplication([])
+class Backend(QObject):
+    systemSetupFinished = pyqtSignal('QVariantMap')
+    @pyqtSlot(result='QVariantMap')
+    def getSystemSetupStatus(self):
+        return dict(
+            available=True, busy=False, interrupted=False, request_succeeded=True,
+            selected_actions=['input', 'kms_bridge'],
+            completed_actions={'input': 'Touch and input are ready.'},
+            input_ready=True, input_configured=True, logout_required=False,
+            is_flatpak=True, kms_bridge_ready=False, kms_bridge_code='missing',
+            kms_bridge_message='KMS bridge not installed.',
+            result_message='Input configured',
+        )
+backend = Backend()
+engine = QQmlApplicationEngine()
+engine.rootContext().setContextProperty('backend', backend)
+engine.loadData(b"""import QtQuick
+import QtQuick.Controls
+Item {
+ width: 560; height: 650
+ Theme { id: theme }
+ SystemSetupPage { id: setup; objectName: "setup"; anchors.fill: parent; firstRun: false }
+}
+""", QUrl.fromLocalFile(str(Path('linux/monitorize/qml/SetupRerunTest.qml').resolve())))
+assert engine.rootObjects()
+root = engine.rootObjects()[0]
+page = root.findChild(QObject, 'setup')
+app.processEvents()
+assert not page.property('statusSucceeded'), 'firstRun=false must not auto-restore statusSucceeded'
+assert page.property('kmsBridgeRequested') is True, 'Unverified selected kms_bridge must default to requested'
+assert root.findChild(QObject, 'systemSetupAuthorizeButton').property('visible')
+engine.deleteLater(); app.processEvents()
+'''
+        env = dict(os.environ, PYTHONPATH='linux', QT_QPA_PLATFORM='offscreen',
+                   QT_QUICK_BACKEND='software', PYTHONDONTWRITEBYTECODE='1')
+        result = subprocess.run([sys.executable, '-c', program], env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
 if __name__=='__main__':unittest.main()

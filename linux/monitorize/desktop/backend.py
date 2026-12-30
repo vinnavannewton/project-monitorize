@@ -391,6 +391,7 @@ class MonitorizeBackend(QObject):
         self._vkmsAuthorizationWorkerFinished.connect(self._finish_vkms_authorization)
         self._remote_login = None
         self._remote_setup_busy = False
+        self._pending_login_after_boot_disable = -1
         self._remote_repair_options_busy = False
         self._remote_repair_options = {'repair_kind': '', 'repair_needed': False, 'repair_message': ''}
         self._remoteLoginRepairOptionsWorkerFinished.connect(self._finish_remote_repair_options)
@@ -715,9 +716,13 @@ class MonitorizeBackend(QObject):
         self._recovery_operations().begin('host_recovery')
 
     @pyqtSlot(bool)
-    def queueBootStartupChange(self, enabled):
+    @pyqtSlot(bool, int)
+    def queueBootStartupChange(self, enabled, login_after_disable=-1):
         if self._remote_setup_busy or self._closing:
             return
+        self._pending_login_after_boot_disable = (
+            int(login_after_disable) if (not enabled and login_after_disable in (0, 1)) else -1
+        )
         generation = self._session_start_generation
         self._remote_setup_busy = True
         self.remoteLoginSetupChanged.emit()
@@ -727,6 +732,7 @@ class MonitorizeBackend(QObject):
             if self._closing:
                 return
             if generation != self._session_start_generation:
+                self._pending_login_after_boot_disable = -1
                 self.remoteLoginSetupFinished.emit({
                     'success': False, 'cancelled': True,
                     'message': 'The session changed. Request the startup change again.',
@@ -757,9 +763,29 @@ class MonitorizeBackend(QObject):
             self._live_setup.interruptionRequested.connect(self.recoveryDecisionRequested.emit)
         self._live_setup.begin(enabled)
 
+    def _apply_pending_login_after_boot_disable(self, result):
+        pending = getattr(self, '_pending_login_after_boot_disable', -1)
+        if pending not in (0, 1):
+            return result
+        if result.get('repair') and not result.get('request_completed'):
+            if result.get('cancelled'):
+                self._pending_login_after_boot_disable = -1
+            return result
+        if result.get('success'):
+            self._pending_login_after_boot_disable = -1
+            if not self.remoteLoginEnabled:
+                error = self.setAutostartEnabled(pending == 1)
+                if error:
+                    return {**result, 'success': False, 'message': error, 'autostart_applied': True}
+                return {**result, 'autostart_applied': True}
+        elif result.get('cancelled'):
+            self._pending_login_after_boot_disable = -1
+        return result
+
     def _report_startup_result(self, result):
         from monitorize.config.settings import save_startup_feedback
 
+        result = self._apply_pending_login_after_boot_disable(result)
         save_startup_feedback(result)
         self.remoteLoginSetupFinished.emit(result)
 
@@ -844,7 +870,9 @@ class MonitorizeBackend(QObject):
             if error:result={**result,'success':False,'partial':True,'message':error}
         self.remoteLoginSetupChanged.emit()
         self._remote_login_changed()
-        if not live_pending:self.remoteLoginSetupFinished.emit(result)
+        if not live_pending:
+            result = self._apply_pending_login_after_boot_disable(result)
+            self.remoteLoginSetupFinished.emit(result)
 
     def _reconcile_desktop_configuration(self):
         from monitorize.desktop.configuration_state import save_bundle
@@ -1288,9 +1316,7 @@ class MonitorizeBackend(QObject):
     def systemSetupPending(self):
         if self._system_setup_decided or __file__.startswith("/nix/store/"):
             return False
-        if os.path.isfile("/.flatpak-info"):
-            return bool(self._system_setup_available)
-        return True
+        return bool(self._system_setup_available)
 
     @pyqtProperty(bool, notify=detectedDeChanged)
     def canConfigureDisplay(self):

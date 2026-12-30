@@ -216,7 +216,7 @@ class FirstRunSetupTest(unittest.TestCase):
     @patch("monitorize.desktop.backend.get_local_ip", return_value="192.0.2.1")
     @patch("monitorize.desktop.backend.StreamingController")
     @patch("monitorize.desktop.backend.get_system_setup_status", return_value={"available": False})
-    def test_missing_helper_does_not_silently_hide_pending_setup(
+    def test_missing_helper_does_not_trap_first_run_popup(
         self, _status, _streaming, _ip, _presets, _settings
     ):
         backend = MonitorizeBackend("kde")
@@ -224,7 +224,7 @@ class FirstRunSetupTest(unittest.TestCase):
         backend.streaming.streaming = False
         backend.streaming.third_streaming = False
         self.addCleanup(backend.network_timer.stop)
-        self.assertTrue(backend.systemSetupPending)
+        self.assertFalse(backend.systemSetupPending)
 
     @patch("monitorize.desktop.backend.load_general_settings", return_value={"system_setup_decided": True})
     @patch("monitorize.desktop.backend.load_presets", return_value=[])

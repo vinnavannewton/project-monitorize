@@ -317,6 +317,8 @@ class RemoteLoginRuntime(QObject):
         self._stop_finished.connect(self._finish_stop)
         self._stopping = False
         self._close_future = None
+        self._pending_start = None
+        self._generation = 0
         self.timer=QTimer(self);self.timer.setInterval(1500);self.timer.timeout.connect(self.poll)
         if self.enabled or self.compositor_variant:self.timer.start();QTimer.singleShot(0,self.poll)
 
@@ -363,6 +365,11 @@ class RemoteLoginRuntime(QObject):
         if self.closed:return
         if self._stopping:return
         self.busy=False;self.status=result;self.changed.emit()
+        if self._pending_start is not None and not self.closed and not self._stopping:
+            generation, pending = self._pending_start
+            self._pending_start = None
+            if generation == self._generation and (self.enabled or self.compositor_variant):
+                self._submit(pending)
 
     def _finish_stop(self, result):
         self._stopping = False
@@ -375,16 +382,24 @@ class RemoteLoginRuntime(QObject):
         else:
             self._submit(self.participant.poll)
     def start(self, options=None, display_behavior=None, *, mirror_output=None):
+        if self.closed or not (self.enabled or self.compositor_variant) or self._stopping:
+            return
         if options is None and display_behavior is None and mirror_output is None:
-            self._submit(self.participant.start)
+            method = self.participant.start
         elif mirror_output is None:
-            self._submit(lambda:self.participant.start(options,display_behavior=display_behavior))
+            method = lambda: self.participant.start(options, display_behavior=display_behavior)
         else:
-            self._submit(lambda:self.participant.start(options,display_behavior=display_behavior,mirror_output=mirror_output))
+            method = lambda: self.participant.start(options, display_behavior=display_behavior, mirror_output=mirror_output)
+        if self.busy:
+            self._pending_start = (self._generation, method)
+            return
+        self._submit(method)
     def stop(self):
         # Queue behind an already dispatched PrepareDesktop; a user Stop must
         # never be dropped just because the ownership worker is currently busy.
         if self.closed or not self.enabled or self._stopping:return
+        self._generation += 1
+        self._pending_start = None
         self._stopping = self.busy = True
         def done(future):
             if self.closed:return
@@ -396,6 +411,8 @@ class RemoteLoginRuntime(QObject):
         self.executor.submit(self.participant.stop).add_done_callback(done)
     def close(self):
         if self.closed:return self._close_future
+        self._generation += 1
+        self._pending_start = None
         self.closed=True;self.timer.stop()
         self._close_future = self.executor.submit(self.participant.close)
         self.executor.shutdown(wait=False)

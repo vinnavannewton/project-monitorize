@@ -11,6 +11,7 @@ Item {
     property bool helperInterrupted: false
     property bool statusSucceeded: false
     property bool statusFailed: false
+    property bool submittedInPage: false
     property string statusMessage: ""
     property bool firstRun: false
     property bool inputReady: false
@@ -70,7 +71,8 @@ Item {
         let kmsBridgeSelected = selected.indexOf("kms_bridge") !== -1
         let firstRunSelection = inputSelected || selected.indexOf("firewall") !== -1 || kmsBridgeSelected
         let kmsBridgeUnverified = kmsBridgeSelected && !page.kmsBridgeReady && !page.kmsBridgeLogoutRequired
-        if (setupAvailable && !page.helperBusy && !status["interrupted"] &&
+        if (page.isFlatpak && kmsBridgeUnverified) page.kmsBridgeRequested = true
+        if ((page.firstRun || page.submittedInPage) && setupAvailable && !page.helperBusy && !status["interrupted"] &&
                 status["request_succeeded"] && firstRunSelection && !kmsBridgeUnverified &&
                 (!inputSelected || status["input_ready"] || page.inputLogoutRequired)) {
             if (selected.indexOf("firewall") !== -1 && typeof backend.refreshFirewallScope === "function") {
@@ -145,6 +147,7 @@ Item {
         function onSystemSetupFinished(result) {
             if (!page.applying) return
             page.applying = false
+            page.submittedInPage = true
             page.helperInterrupted = false
             page.statusSucceeded = result["success"] === true
             page.statusFailed = !page.statusSucceeded
@@ -500,6 +503,7 @@ Item {
                     page.finishedActions = 0
                     page.hostStarted = false
                     page.runningAction = ""
+                    page.submittedInPage = true
                     applying = true
                     if (typeof backend.startScopedSystemSetup === "function") {
                         if (page.isFlatpak)
