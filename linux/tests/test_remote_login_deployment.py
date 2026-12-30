@@ -45,6 +45,7 @@ class DeploymentTests(unittest.TestCase):
         target=self.root/relative;target.parent.mkdir(parents=True);target.write_bytes(b'old');target.chmod(0o600)
         self.file(relative,b'new');self.file('usr/libexec/monitorize/sunshine',b'engine')
         backup=self.installer.install(self.stage)
+        self.assertIn(('caps', 'cap_sys_admin,cap_sys_nice+p'), self.commands.events)
         self.assertEqual(target.read_bytes(),b'new')
         self.assertEqual(target.stat().st_mode & 0o777,0o644)
         self.installer.rollback(backup)
@@ -56,6 +57,8 @@ class DeploymentTests(unittest.TestCase):
         self.file('usr/libexec/monitorize/sunshine',b'new');self.commands.fail=True
         with self.assertRaisesRegex(RuntimeError,'rolled back'):
             self.installer.install(self.stage)
+        self.assertEqual([event for event in self.commands.events if event[0] == 'caps'],
+                         [('caps', 'cap_sys_admin,cap_sys_nice+p'), ('caps', 'cap_sys_admin=p')])
         self.assertEqual(target.read_bytes(),b'old')
     def test_unknown_path_and_symlink_are_rejected_before_mutation(self):
         self.file('etc/passwd',b'bad')

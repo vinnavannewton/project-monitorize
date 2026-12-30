@@ -87,6 +87,27 @@ class KmsHelperTests(unittest.TestCase):
         self.assertEqual(lib.cap_free.call_count, 2)
         execute.assert_not_called()
 
+    def test_package_repair_restores_both_permitted_flags_and_verifies_them(self):
+        engine = Path('/usr/libexec/monitorize/sunshine')
+        info = self.binary.stat()
+        lib = Mock()
+        lib.cap_get_fd.side_effect = [123, 456]
+        lib.cap_set_flag.return_value = lib.cap_set_fd.return_value = 0
+
+        def read_flag(_caps, number, kind, flag):
+            flag._obj.value = 1
+            return 0
+
+        lib.cap_get_flag.side_effect = read_flag
+        with patch.object(ctypes, 'CDLL', return_value=lib), \
+             patch.object(Path, 'resolve', return_value=engine), patch.object(Path, 'stat', return_value=info), \
+             patch.object(os, 'open', return_value=os.open(self.binary, os.O_RDONLY)), \
+             patch.object(os, 'fstat', return_value=os.stat_result((info.st_mode, info.st_ino, info.st_dev,
+                 1, 0, 0, info.st_size, 0, 0, 0))):
+            self.assertTrue(self.grant(str(engine), info.st_dev, info.st_ino)['success'])
+        self.assertEqual([call.args[3]._obj.value for call in lib.cap_set_flag.call_args_list], [21, 23])
+        self.assertEqual([call.args[1] for call in lib.cap_get_flag.call_args_list], [21, 23])
+
     def test_stale_inode_world_writable_and_non_elf_are_rejected(self):
         with self.assertRaisesRegex(RuntimeError, 'changed'):
             self.apply(inode=self.binary.stat().st_ino + 1)

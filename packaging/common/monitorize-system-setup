@@ -29,7 +29,7 @@ TERMINAL_SETUP_PROTOCOL = 1
 
 
 def grant_kms_capability(binary, device, inode):
-    """Grant only CAP_SYS_ADMIN permitted, on the authenticated, opened engine inode."""
+    """Repair the permitted capture capabilities on the verified engine inode."""
     username = invoking_user()
     uid = pwd.getpwnam(username).pw_uid
     path = Path(binary)
@@ -78,8 +78,14 @@ def grant_kms_capability(binary, device, inode):
         if not caps:
             raise RuntimeError('Could not initialize Sunshine file capabilities.')
         try:
-            capability = ctypes.c_int(21)  # CAP_SYS_ADMIN
-            if lib.cap_set_flag(caps, 1, 1, ctypes.byref(capability), 1) != 0 or lib.cap_set_fd(descriptor, caps) != 0:
+            # Restore native scheduling permissions on the root-owned package
+            # engine. The checkout repair prompt covers KMS capture alone.
+            required = (21, 23) if packaged else (21,)  # CAP_SYS_ADMIN, CAP_SYS_NICE
+            for number in required:
+                capability = ctypes.c_int(number)
+                if lib.cap_set_flag(caps, 1, 1, ctypes.byref(capability), 1) != 0:
+                    raise RuntimeError('Could not set Sunshine permissions: ' + os.strerror(ctypes.get_errno()))
+            if lib.cap_set_fd(descriptor, caps) != 0:
                 raise RuntimeError('Could not grant Sunshine KMS capability: ' + os.strerror(ctypes.get_errno()))
         finally:
             lib.cap_free(caps)
@@ -87,9 +93,10 @@ def grant_kms_capability(binary, device, inode):
         if not verified:
             raise RuntimeError('Could not verify Sunshine KMS capability.')
         try:
-            flag = ctypes.c_int()
-            if lib.cap_get_flag(verified, 21, 1, ctypes.byref(flag)) != 0 or flag.value != 1:
-                raise RuntimeError('Sunshine KMS capability verification failed.')
+            for number in required:
+                flag = ctypes.c_int()
+                if lib.cap_get_flag(verified, number, 1, ctypes.byref(flag)) != 0 or flag.value != 1:
+                    raise RuntimeError('Sunshine KMS capability verification failed.')
         finally:
             lib.cap_free(verified)
         current = path.stat()

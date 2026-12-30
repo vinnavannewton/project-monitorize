@@ -303,7 +303,7 @@ class Installer:
                 ) or relative.startswith('usr/libexec/monitorize-vkms/'))
                 self.write(self.root/relative,data,0o755 if executable else 0o644)
             if any(relative==ENGINE for relative,_ in sources):
-                self.commands.set_capabilities(self.root/ENGINE,'cap_sys_admin+p')
+                self.commands.set_capabilities(self.root/ENGINE,'cap_sys_admin,cap_sys_nice+p')
             for relative in (RETIRED_FILES if not host_only else ()):
                 (self.root/relative).unlink(missing_ok=True)
             self.commands.reload()
