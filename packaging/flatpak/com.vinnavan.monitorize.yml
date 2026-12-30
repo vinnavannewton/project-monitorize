@@ -86,9 +86,10 @@ modules:
   - name: wlr-randr
     buildsystem: meson
     sources:
-      - type: archive
-        url: https://gitlab.freedesktop.org/emersion/wlr-randr/-/archive/v0.5.0/wlr-randr-v0.5.0.tar.bz2
-        sha256: eae7dd785b2a19c82fd33ca281706616b12b1e5e62042156ab39407c39074b8c
+      - type: git
+        url: https://gitlab.freedesktop.org/emersion/wlr-randr.git
+        tag: v0.5.0
+        commit: 7d06fafc35e2d951f251a89a05d414ee726cccfd
   # Build with only the required CUDA redistributable components. Flatpak's
   # matching NVIDIA GL extension supplies the driver at runtime.
   - modules/cuda.json
