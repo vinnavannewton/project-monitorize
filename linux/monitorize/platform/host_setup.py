@@ -139,12 +139,20 @@ def _run_flatpak_setup(command, error):
 
 
 def remove_flatpak_kms_bridge():
+    return _remove_flatpak_support('--remove-kms-bridge')
+
+
+def remove_flatpak_host_setup():
+    return _remove_flatpak_support('--remove-host-setup')
+
+
+def _remove_flatpak_support(action):
     blocked = _host_only(flatpak_allowed=True)
     if blocked:
         return blocked
     if not system_setup._is_flatpak():
         return _failure('Run this action from the Monitorize Flatpak.')
-    return _run_flatpak_setup(*system_setup.setup_helper_command(['--remove-kms-bridge']))
+    return _run_flatpak_setup(*system_setup.setup_helper_command([action]))
 
 
 def setup_status():

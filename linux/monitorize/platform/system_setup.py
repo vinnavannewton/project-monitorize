@@ -133,7 +133,7 @@ def flatpak_kms_bridge_setup_command(request_id=None):
 
 
 def _is_flatpak_supported_arguments(arguments) -> bool:
-    if list(arguments) in (['--recover-networkmanager'], ['--remove-kms-bridge']):
+    if list(arguments) in (['--recover-networkmanager'], ['--remove-kms-bridge'], ['--remove-host-setup']):
         return True
     idx = 0
     while idx < len(arguments):

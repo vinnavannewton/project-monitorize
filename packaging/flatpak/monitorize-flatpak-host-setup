@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import fcntl
+import errno
 import grp
 import hashlib
 import json
@@ -278,7 +279,7 @@ def enable_input(username: str, assets_dir: Path) -> tuple[bool, str]:
     write_root_file(UDEV_ACL_RULE_TARGET, acl_rule, mode=0o644)
     write_root_file(MODULES_LOAD_TARGET, b"uinput\n", mode=0o644)
 
-    group, user, enrolled_now = ensure_group_membership(username, "monitorize-input")
+    group, user, enrolled_now = _enroll_host_user(username, "monitorize-input")
 
     modprobe = command_path("/usr/sbin/modprobe", "/usr/bin/modprobe", "/sbin/modprobe")
     if not modprobe:
@@ -503,12 +504,16 @@ def _grant_cap_sys_admin_permitted(path: Path) -> None:
         raise RuntimeError("Could not verify cap_sys_admin+p on monitorize-kms-bridge.")
 
 
-def _grant_user_rx_acl(path: Path, uid: int) -> None:
-    """Allow the authorizing user immediate rx access before relogin without opening to others."""
+def _grant_user_rx_acl(path: Path, uid: int) -> bool:
+    """Give the authorizing user access before the next group refresh."""
     setfacl = command_path("/usr/bin/setfacl", "/usr/sbin/setfacl", "/bin/setfacl")
     if not setfacl:
-        return
-    command_result([setfacl, "-m", f"u:{uid}:rx", str(path)])
+        return False
+    try:
+        run([setfacl, "-m", f"u:{uid}:rx", str(path)])
+    except RuntimeError as error:
+        raise RuntimeError(f"Could not grant immediate KMS bridge access. Check host ACL support: {error}") from error
+    return True
 
 
 def install_kms_bridge(username: str, assets_dir: Path) -> str:
@@ -522,11 +527,14 @@ def install_kms_bridge(username: str, assets_dir: Path) -> str:
     if not re.fullmatch(r"[0-9a-f]{64}", expected_sha) or expected_sha != actual_sha:
         raise RuntimeError("Bundled monitorize-kms-bridge checksum verification failed.")
 
-    group, user, _ = ensure_group_membership(username, "monitorize-kms")
+    group, user, _ = _enroll_host_user(username, "monitorize-kms")
     libexec_dir = choose_host_libexec_dir()
     target = libexec_dir / "monitorize-kms-bridge"
+    immediate_access = False
+
     def prepare_bridge(path: Path) -> None:
-        _grant_user_rx_acl(path, user.pw_uid)
+        nonlocal immediate_access
+        immediate_access = _grant_user_rx_acl(path, user.pw_uid)
         _grant_cap_sys_admin_permitted(path)
 
     write_root_file(target, bridge_bytes, mode=0o750, gid=group.gr_gid, prepare=prepare_bridge)
@@ -544,7 +552,10 @@ def install_kms_bridge(username: str, assets_dir: Path) -> str:
                     (other_dir / stale_name).unlink(missing_ok=True)
         except (OSError, ValueError):
             continue
-    return f"KMS capture bridge installed and verified at {target}."
+    message = f"KMS capture bridge installed and verified at {target}."
+    if immediate_access is False:
+        message += " setfacl is unavailable. Log out and back in to activate monitorize-kms membership."
+    return message
 
 
 def remove_kms_bridge() -> dict[str, object]:
@@ -563,6 +574,111 @@ def remove_kms_bridge() -> dict[str, object]:
     return {"success": True, "message": "KMS capture bridge was not installed."}
 
 
+def _membership_record(uid: int) -> Path:
+    return RECEIPT_DIR / f"flatpak-{uid}.json"
+
+
+def _enroll_host_user(username: str, group_name: str):
+    """Record only supplementary memberships added by this helper."""
+    account = pwd.getpwnam(username)
+    record = _membership_record(account.pw_uid)
+    previous = _enrollment(username, account.pw_uid)
+    group, user, added = ensure_group_membership(username, group_name)
+    if added:
+        previous[group_name] = group.gr_gid
+        try:
+            write_root_file(record, json.dumps(dict(user=username, groups=previous)).encode(), mode=0o600)
+        except (OSError, ValueError, RuntimeError):
+            # Do not leave an untracked grant if the receipt cannot be saved.
+            _remove_membership(username, group_name)
+            raise
+    return group, user, added
+
+
+def _enrollment(username: str, uid: int) -> dict:
+    record = _membership_record(uid)
+    if not ensure_root_directory(record.parent) or not record.exists():
+        return {}
+    info = record.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+            or info.st_mode & 0o077 or info.st_size > 4096):
+        raise ValueError("Unsafe Flatpak host enrollment file.")
+    saved = json.loads(record.read_bytes())
+    if not isinstance(saved, dict) or saved.get("user") != username or not isinstance(saved.get("groups"), dict):
+        raise ValueError("The saved Flatpak enrollment belongs to a different account.")
+    groups = saved["groups"]
+    if any(name not in ("monitorize-kms", "monitorize-input") or type(gid) is not int or gid <= 0
+           for name, gid in groups.items()):
+        raise ValueError("Invalid Flatpak host group record.")
+    return groups
+
+
+def _drop_named_acl(path: Path, uid: int) -> None:
+    if not ensure_root_directory(path.parent) or not path.exists():
+        return
+    info = path.lstat()
+    device = path == Path('/dev/uinput')
+    trusted_node = stat.S_ISCHR(info.st_mode) if device else (
+        stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not info.st_mode & 0o022
+    )
+    if info.st_uid != 0 or not trusted_node:
+        raise ValueError(f"Unsafe access cleanup target: {path}")
+    # Some filesystems do not implement POSIX ACLs. Never infer the presence
+    # of a named entry from the file's group permission bits.
+    try:
+        os.getxattr(path, 'system.posix_acl_access', follow_symlinks=False)
+    except OSError as exc:
+        if exc.errno in (errno.ENODATA, errno.EOPNOTSUPP):
+            return
+        raise
+    getfacl = command_path("/usr/bin/getfacl", "/usr/sbin/getfacl", "/bin/getfacl")
+    setfacl = command_path("/usr/bin/setfacl", "/usr/sbin/setfacl", "/bin/setfacl")
+    if not getfacl or not setfacl:
+        raise RuntimeError("Install the host ACL utilities to revoke current-session permissions.")
+    if any(row.startswith(f"user:{uid}:") for row in run([getfacl, "-cn", "--", str(path)]).splitlines()):
+        run([setfacl, "-n", "-x", f"u:{uid}", "--", str(path)])
+
+
+def _remove_membership(username: str, name: str) -> None:
+    gpasswd = command_path("/usr/bin/gpasswd", "/usr/sbin/gpasswd")
+    if not gpasswd:
+        raise RuntimeError("Install gpasswd to remove the Monitorize group membership.")
+    run([gpasswd, "-d", username, name])
+    if username in grp.getgrnam(name).gr_mem:
+        raise RuntimeError(f"Could not verify removal from {name}.")
+
+
+def remove_host_setup(username: str) -> dict:
+    """Revoke the invoking account's grants. Shared host policy is not per-user."""
+    account = pwd.getpwnam(username)
+    uid = account.pw_uid
+    grants = _enrollment(username, uid)
+    if not grants:
+        return dict(success=True, message="No recorded Flatpak group grants for this account. "
+                    "Existing host rules were preserved. For older installations, check id -nG on the host.")
+    changes = []
+    for name, gid in grants.items():
+        try:
+            group = grp.getgrnam(name)
+        except KeyError:
+            continue
+        if group.gr_gid != gid or account.pw_gid == gid:
+            raise RuntimeError(f"The identity of {name} changed. Review group membership manually.")
+        if username in group.gr_mem:
+            changes.append(name)
+    for name in changes:
+        _remove_membership(username, name)
+    if "monitorize-input" in grants:
+        _drop_named_acl(Path("/dev/uinput"), uid)
+    if "monitorize-kms" in grants:
+        for directory in HOST_LIBEXEC_CANDIDATES:
+            _drop_named_acl(directory / "monitorize-kms-bridge", uid)
+    _membership_record(uid).unlink(missing_ok=True)
+    return dict(success=True, logout_required=True,
+                message="Removed this account's recorded Flatpak permissions. Log out and back in. "
+                        "Shared host files, firewall settings and VKMS enrollment were preserved.")
+
+
 def write_setup_receipt(username: str, result: dict) -> None:
     uid = pwd.getpwnam(username).pw_uid
     write_root_file(RECEIPT_DIR / f"{uid}.json", json.dumps(result).encode("utf-8"), mode=0o644)
@@ -578,6 +694,7 @@ def main() -> int:
     parser.add_argument("--firewall-context", help="Network snapshot fingerprint shown before authorization")
     parser.add_argument("--firewall-auto-zones", action="store_true", help="Detect and allow active firewalld zones automatically")
     parser.add_argument("--kms-bridge", action="store_true", help="Install host monitorize-kms-bridge helper")
+    parser.add_argument("--remove-host-setup", action="store_true", help="Revoke this account's Flatpak host setup grants")
     parser.add_argument("--remove-kms-bridge", action="store_true", help="Remove host monitorize-kms-bridge helper")
     parser.add_argument("--recover-networkmanager", action="store_true", help="Start the configured NetworkManager service")
     parser.add_argument("--install-boot-support", action="store_true",
@@ -596,7 +713,7 @@ def main() -> int:
     ):
         parser.error("Invalid setup request identity.")
     setup = args.input or args.firewall or args.kms_bridge or args.unattended_vkms
-    if sum((bool(setup), args.remove_kms_bridge, args.recover_networkmanager, args.install_boot_support)) != 1:
+    if sum((bool(setup), args.remove_host_setup, args.remove_kms_bridge, args.recover_networkmanager, args.install_boot_support)) != 1:
         parser.error("Select one host setup operation.")
     if os.geteuid() != 0:
         raise RuntimeError("This helper requires root privileges.")
@@ -624,6 +741,9 @@ def main() -> int:
                                        configure_input=lambda: enable_input(username, assets_dir))
             print(json.dumps(result))
             return 0 if result['success'] else 1
+        if args.remove_host_setup:
+            print(json.dumps(remove_host_setup(username)))
+            return 0
         if args.remove_kms_bridge:
             print(json.dumps(remove_kms_bridge()))
             return 0

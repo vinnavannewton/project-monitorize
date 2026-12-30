@@ -1086,6 +1086,109 @@ class KmsBridgeWireProtocolTests(unittest.TestCase):
             authorize()
         execute.assert_not_called()
 
+    def _host_helper(self):
+        import importlib.machinery
+        script = ROOT / "packaging/flatpak/monitorize-flatpak-host-setup"
+        loader = importlib.machinery.SourceFileLoader("flatpak_enrollment_test", str(script))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+        return module
+
+    def test_bridge_acl_failure_is_reported_before_publication(self):
+        helper = self._host_helper()
+        with patch.object(helper, 'command_path', return_value=None):
+            self.assertFalse(helper._grant_user_rx_acl(Path('/test'), 1200))
+        with patch.object(helper, 'command_path', return_value='/usr/bin/setfacl'), \
+             patch.object(helper, 'command_result', return_value=subprocess.CompletedProcess([], 1, '', 'unsupported')):
+            with self.assertRaisesRegex(RuntimeError, 'ACL support.*unsupported'):
+                helper._grant_user_rx_acl(Path('/test'), 1200)
+
+    def test_flatpak_cleanup_preserves_other_acl_entries_and_does_not_change_mask(self):
+        from types import SimpleNamespace
+        helper = self._host_helper()
+        bridge = Path('/var/lib/monitorize/bin/monitorize-kms-bridge')
+        with (patch.object(helper, 'ensure_root_directory', return_value=True),
+              patch.object(Path, 'exists', return_value=True),
+              patch.object(Path, 'lstat', return_value=SimpleNamespace(st_uid=0, st_mode=0o100750, st_nlink=1)),
+              patch.object(os, 'getxattr', return_value=b'acl'),
+              patch.object(helper, 'command_path', side_effect=lambda *choices: choices[0]),
+              patch.object(helper, 'run', side_effect=['user:1200:r-x\nuser:1201:r-x\n', '', 'user:1201:r-x\n']) as run):
+            helper._drop_named_acl(bridge, 1200)
+            helper._drop_named_acl(bridge, 1200)
+            self.assertEqual(run.call_count, 3)
+            self.assertEqual(run.call_args_list[1].args[0], ['/usr/bin/setfacl', '-n', '-x', 'u:1200', '--', str(bridge)])
+
+    def test_flatpak_grant_record_write_failure_reverts_only_new_group(self):
+        from types import SimpleNamespace
+        helper = self._host_helper()
+        user = SimpleNamespace(pw_uid=1000)
+        group = SimpleNamespace(gr_gid=1001)
+        with (patch.object(helper.pwd, 'getpwnam', return_value=user),
+              patch.object(helper, '_enrollment', return_value={'monitorize-kms': 990}),
+              patch.object(helper, 'ensure_group_membership', return_value=(group, user, True)),
+              patch.object(helper, 'write_root_file', side_effect=OSError('read-only')),
+              patch.object(helper, '_remove_membership') as revoke):
+            with self.assertRaisesRegex(OSError, 'read-only'):
+                helper._enroll_host_user('alice', 'monitorize-input')
+            revoke.assert_called_once_with('alice', 'monitorize-input')
+
+    def test_flatpak_cleanup_removes_only_recorded_membership_and_named_acl(self):
+        from types import SimpleNamespace
+        helper = self._host_helper()
+        account = SimpleNamespace(pw_name='alice', pw_uid=1200, pw_gid=1111)
+        group = SimpleNamespace(gr_gid=990, gr_mem=['alice', 'bob'])
+        groups = {'monitorize-input': group}
+        with (tempfile.TemporaryDirectory() as directory,
+              patch.object(helper, 'RECEIPT_DIR', Path(directory)),
+              patch.object(helper.pwd, 'getpwnam', return_value=account),
+              patch.object(helper.grp, 'getgrnam', side_effect=groups.__getitem__),
+              patch.object(helper, 'ensure_root_directory', return_value=True),
+              patch.object(helper, 'ensure_group_membership', return_value=(group, account, True)) as enroll,
+              patch.object(helper, 'write_root_file', side_effect=lambda path, data, **kw: path.write_bytes(data)),
+              patch.object(helper, '_drop_named_acl') as revoke,
+              patch.object(helper, 'command_path', return_value='/usr/bin/gpasswd'),
+              patch.object(helper, 'run', side_effect=lambda command: group.gr_mem.remove(command[2])) as execute):
+            helper._enroll_host_user('alice', 'monitorize-input')
+            record = helper._membership_record(1200)
+            meta = record.lstat()
+            def trusted(path):
+                info = meta if path == record else original(path)
+                if path == record:
+                    return SimpleNamespace(st_uid=0, st_mode=0o100600, st_nlink=1, st_size=info.st_size)
+                return info
+            original = Path.lstat
+            with patch.object(Path, 'lstat', trusted):
+                enroll.return_value = (SimpleNamespace(gr_gid=991), account, False)
+                helper._enroll_host_user('alice', 'monitorize-kms')
+                with self.assertRaises(ValueError):
+                    helper.remove_host_setup('someone-else')
+                group.gr_gid = 999
+                with self.assertRaisesRegex(RuntimeError, 'identity'):
+                    helper.remove_host_setup('alice')
+                execute.assert_not_called()
+                group.gr_gid = 990
+                self.assertTrue(helper.remove_host_setup('alice')['success'])
+                self.assertTrue(helper.remove_host_setup('alice')['success'])
+            self.assertEqual(group.gr_mem, ['bob'])
+            execute.assert_called_once_with(['/usr/bin/gpasswd', '-d', 'alice', 'monitorize-input'])
+            revoke.assert_called_once_with(Path('/dev/uinput'), 1200)
+            self.assertFalse(record.exists())
+
+    def test_flatpak_host_cleanup_rejects_symlinked_record(self):
+        from types import SimpleNamespace
+        helper = self._host_helper()
+        with (tempfile.TemporaryDirectory() as directory, patch.object(helper, 'RECEIPT_DIR', Path(directory)),
+              patch.object(helper, 'ensure_root_directory', return_value=True),
+              patch.object(helper.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=1200)),
+              patch.object(helper, 'run') as execute):
+            original = Path(directory) / 'other'
+            original.write_text('preserved')
+            helper._membership_record(1200).symlink_to(original)
+            with self.assertRaisesRegex(ValueError, 'Unsafe'):
+                helper.remove_host_setup('alice')
+            execute.assert_not_called()
+            self.assertEqual(original.read_text(), 'preserved')
+
     def test_host_setup_install_kms_bridge_requires_sha256_file(self):
         import importlib.machinery
         import importlib.util
