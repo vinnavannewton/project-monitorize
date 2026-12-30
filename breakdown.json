@@ -1,16 +1,16 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-30T14:09:20Z",
-  "total": 1564,
-  "github_monitorize": 1405,
-  "github_vkms": 107,
-  "repo_total": 52,
+  "updated_at": "2026-12-30T23:32:32Z",
+  "total": 1624,
+  "github_monitorize": 1444,
+  "github_vkms": 127,
+  "repo_total": 53,
   "repo_arch": 15,
-  "repo_fedora": 10,
+  "repo_fedora": 11,
   "repo_tumbleweed": 14,
   "repo_apt": 8,
   "repo_flatpak": 5,
-  "repo_monitorize": 33,
+  "repo_monitorize": 34,
   "repo_vkms": 19,
   "cloudflare_analytics_status": "ok"
 }

@@ -264,13 +264,13 @@
     },
     "2026-12-30": {
       "repo_arch": 1,
-      "repo_fedora": 0,
+      "repo_fedora": 1,
       "repo_tumbleweed": 0,
       "repo_apt": 0,
       "repo_flatpak": 1,
-      "repo_monitorize": 2,
+      "repo_monitorize": 3,
       "repo_vkms": 0
     }
   },
-  "updated_at": "2026-12-30T14:09:20Z"
+  "updated_at": "2026-12-30T23:32:32Z"
 }
