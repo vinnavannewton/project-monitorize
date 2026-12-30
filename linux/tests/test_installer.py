@@ -377,7 +377,12 @@ check_sunshine_node_modules_permissions
                 "SUNSHINE_PORTAL_TOKEN_SCOPE\n"
             )
             (repository / "packaging").mkdir()
-            (repository / "packaging/sunshine-strict-selection.patch").write_text("test patch\n")
+            # video.cpp already carries the merged marker (as in the real
+            # submodule); the strict patch must still apply its other hunks.
+            (sunshine / "src/nvhttp.cpp").write_text("unpatched\n")
+            (repository / "packaging/sunshine-strict-selection.patch").write_text(
+                "--- a/src/nvhttp.cpp\n+++ b/src/nvhttp.cpp\n@@ -1 +1 @@\n-unpatched\n+patched\n"
+            )
             (repository / "packaging/sunshine-portal-token-scope.patch").write_text(
                 "test portal patch\n"
             )
@@ -465,6 +470,7 @@ exit 0
             )
 
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((sunshine / "src/nvhttp.cpp").read_text(), "patched\n")
             self.assertIn("Bundled Sunshine installed", result.stdout)
             self.assertIn("Complete Install", result.stdout)
             pending = subprocess.run(

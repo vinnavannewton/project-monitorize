@@ -759,12 +759,20 @@ if [[ "${INSTALL_MODE}" == "complete" ]]; then
     if ! python3 "${REPOSITORY_DIR}/packaging/common/check-client-display-protocol.py" "${SUNSHINE_SUBMODULE_DIR}"; then
         exit 1
     fi
-    if ! grep -q "MONITORIZE_STRICT_SELECTION_FAILED" "${SUNSHINE_SUBMODULE_DIR}/src/video.cpp"; then
+    # The patch spans several files (nvhttp, vulkan_encode, wayland, wlgrab) and
+    # video.cpp's marker is already merged upstream, so detect "already applied"
+    # by dry-running the whole patch instead of trusting a single-file marker.
+    # GNU patch silently ignores -R for an unapplied patch, so test forward first.
+    if patch --batch --forward --dry-run -s -d "${SUNSHINE_SUBMODULE_DIR}" -p1 < "${SUNSHINE_STRICT_SELECTION_PATCH}" &>/dev/null; then
         echo "Applying Monitorize strict Sunshine encoder and codec selection patch…"
         if ! patch --batch --forward -d "${SUNSHINE_SUBMODULE_DIR}" -p1 < "${SUNSHINE_STRICT_SELECTION_PATCH}"; then
             echo "Error: Could not apply the Monitorize Sunshine strict-selection patch." >&2
             exit 1
         fi
+    elif ! patch --batch --reverse --dry-run -s -d "${SUNSHINE_SUBMODULE_DIR}" -p1 < "${SUNSHINE_STRICT_SELECTION_PATCH}" &>/dev/null; then
+        echo "Error: The Monitorize Sunshine strict-selection patch neither applies nor is fully applied." >&2
+        echo "The Sunshine checkout is partially patched; reset external/sunshine and rerun." >&2
+        exit 1
     fi
     if ! grep -q "SUNSHINE_PORTAL_TOKEN_SCOPE" "${SUNSHINE_SUBMODULE_DIR}/src/platform/linux/portalgrab.cpp"; then
         echo "Applying Monitorize portal restore-token scope patch…"
