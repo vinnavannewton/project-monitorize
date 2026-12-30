@@ -764,14 +764,15 @@ if [[ "${INSTALL_MODE}" == "complete" ]]; then
     # The patch spans several files (nvhttp, vulkan_encode, wayland, wlgrab) and
     # video.cpp's marker is already merged upstream, so detect "already applied"
     # by dry-running the whole patch instead of trusting a single-file marker.
-    # GNU patch silently ignores -R for an unapplied patch, so test forward first.
+    # --forward also belongs on the reverse probe. In batch mode GNU patch
+    # can otherwise switch direction per file, accepting a partly patched tree.
     if patch --batch --forward --dry-run -s -d "${SUNSHINE_SUBMODULE_DIR}" -p1 < "${SUNSHINE_STRICT_SELECTION_PATCH}" &>/dev/null; then
         echo "Applying Monitorize strict Sunshine encoder and codec selection patch…"
         if ! patch --batch --forward -d "${SUNSHINE_SUBMODULE_DIR}" -p1 < "${SUNSHINE_STRICT_SELECTION_PATCH}"; then
             echo "Error: Could not apply the Monitorize Sunshine strict-selection patch." >&2
             exit 1
         fi
-    elif ! patch --batch --reverse --dry-run -s -d "${SUNSHINE_SUBMODULE_DIR}" -p1 < "${SUNSHINE_STRICT_SELECTION_PATCH}" &>/dev/null; then
+    elif ! patch --batch --reverse --forward --dry-run -s -d "${SUNSHINE_SUBMODULE_DIR}" -p1 < "${SUNSHINE_STRICT_SELECTION_PATCH}" &>/dev/null; then
         echo "Error: The Monitorize Sunshine strict-selection patch neither applies nor is fully applied." >&2
         echo "The Sunshine checkout is partially patched; reset external/sunshine and rerun." >&2
         exit 1

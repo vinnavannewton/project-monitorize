@@ -399,8 +399,12 @@ check_sunshine_node_modules_permissions
             # video.cpp already carries the merged marker (as in the real
             # submodule); the strict patch must still apply its other hunks.
             (sunshine / "src/nvhttp.cpp").write_text("unpatched\n")
+            encoder = sunshine / "src/platform/linux/vulkan_encode.cpp"
+            encoder.write_text("original encoder\n")
             (repository / "packaging/sunshine-strict-selection.patch").write_text(
                 "--- a/src/nvhttp.cpp\n+++ b/src/nvhttp.cpp\n@@ -1 +1 @@\n-unpatched\n+patched\n"
+                "--- a/src/platform/linux/vulkan_encode.cpp\n+++ b/src/platform/linux/vulkan_encode.cpp\n"
+                "@@ -1 +1 @@\n-original encoder\n+strict encoder\n"
             )
             (repository / "packaging/sunshine-portal-token-scope.patch").write_text(
                 "test portal patch\n"
@@ -490,6 +494,19 @@ exit 0
 
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((sunshine / "src/nvhttp.cpp").read_text(), "patched\n")
+            self.assertEqual(encoder.read_text(), "strict encoder\n")
+            # Mixed files must not be accepted by GNU patch's automatic
+            # direction guessing, even when the first file has been patched.
+            encoder.write_text("original encoder\n")
+            mixed = subprocess.run(
+                [script, "--complete", "--cuda=off"], cwd=script.parent, env=env,
+                stdin=subprocess.DEVNULL, text=True, capture_output=True, check=False,
+            )
+            self.assertNotEqual(mixed.returncode, 0)
+            self.assertIn("partially patched", mixed.stderr)
+            self.assertEqual(encoder.read_text(), "original encoder\n")
+            self.assertEqual((sunshine / "src/nvhttp.cpp").read_text(), "patched\n")
+            encoder.write_text("strict encoder\n")
             self.assertIn("Bundled Sunshine installed", result.stdout)
             self.assertIn("Complete Install", result.stdout)
             pending = subprocess.run(
