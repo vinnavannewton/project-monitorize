@@ -92,7 +92,9 @@ BuildRequires:  wayland-protocols-devel
 Requires:       /usr/sbin/usermod
 Requires:       /usr/sbin/groupadd
 Requires:       /usr/bin/getfacl
+Requires:       iptables
 Requires:       nftables
+Requires:       pipewire
 Requires:       wlr-randr
 Requires:       xrandr
 Requires:       avahi

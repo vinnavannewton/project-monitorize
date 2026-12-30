@@ -32,6 +32,8 @@ class TumbleweedRpmPackagingTest(unittest.TestCase):
         self.assertIn("%{_libexecdir}/monitorize/monitorize-system-setup", spec)
         self.assertIn("io.github.vinnavannewton.monitorize.system-setup.policy", spec)
         self.assertIn("Requires:       polkit", spec)
+        self.assertIn("Requires:       iptables\n", spec)
+        self.assertIn("Requires:       pipewire\n", spec)
         self.assertIn("MONITORIZE_SUNSHINE_BIN", spec)
         self.assertIn("MONITORIZE_SUNSHINE_ASSETS_DIR", spec)
         self.assertIn("SUNSHINE_ENABLE_CUDA=ON", spec)

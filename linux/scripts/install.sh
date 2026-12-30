@@ -38,7 +38,6 @@ SUNSHINE_BUILD_STAMP="${SUNSHINE_BUILD_DIR}/.monitorize-built-fingerprint"
 SUNSHINE_VENV_BIN="${VENV_DIR}/bin/sunshine"
 SUNSHINE_VENV_ASSETS="${VENV_DIR}/share/monitorize/sunshine/assets"
 SUNSHINE_STRICT_SELECTION_PATCH="${REPOSITORY_DIR}/packaging/sunshine-strict-selection.patch"
-SUNSHINE_PORTAL_TOKEN_PATCH="${REPOSITORY_DIR}/packaging/sunshine-portal-token-scope.patch"
 # XDG standard locations
 CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}"
 DATA_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}"
@@ -377,15 +376,14 @@ configure_sunshine_build_tools() {
 }
 
 configure_sunshine_build_fingerprint() {
-    local commit patch_checksum portal_patch_checksum vulkan
+    local commit patch_checksum vulkan
     commit="$(git -C "${SUNSHINE_SUBMODULE_DIR}" rev-parse HEAD)"
     patch_checksum="$(cksum "${SUNSHINE_STRICT_SELECTION_PATCH}" | awk '{print $1 ":" $2}')"
-    portal_patch_checksum="$(cksum "${SUNSHINE_PORTAL_TOKEN_PATCH}" | awk '{print $1 ":" $2}')"
     vulkan="on"
     if [[ " ${CMAKE_EXTRA_FLAGS[*]} " == *" -DSUNSHINE_ENABLE_VULKAN=OFF "* ]]; then
         vulkan="off"
     fi
-    SUNSHINE_BUILD_FINGERPRINT="commit=${commit}|type=Release|tray=off|tests=off|docs=off|cuda-policy=${CUDA_POLICY}|cuda=${SUNSHINE_CUDA_ENABLED}|cuda-compiler=${SUNSHINE_CUDA_COMPILER}|cuda-version=${SUNSHINE_CUDA_VERSION}|vulkan=${vulkan}|generator=${SUNSHINE_BUILD_GENERATOR}|ccache=${SUNSHINE_CCACHE}|cc=${SUNSHINE_CC}|cxx=${SUNSHINE_CXX}|strict-patch=${patch_checksum}|portal-token-patch=${portal_patch_checksum}"
+    SUNSHINE_BUILD_FINGERPRINT="commit=${commit}|type=Release|tray=off|tests=off|docs=off|cuda-policy=${CUDA_POLICY}|cuda=${SUNSHINE_CUDA_ENABLED}|cuda-compiler=${SUNSHINE_CUDA_COMPILER}|cuda-version=${SUNSHINE_CUDA_VERSION}|vulkan=${vulkan}|generator=${SUNSHINE_BUILD_GENERATOR}|ccache=${SUNSHINE_CCACHE}|cc=${SUNSHINE_CC}|cxx=${SUNSHINE_CXX}|strict-patch=${patch_checksum}"
     return 0
 }
 
@@ -700,12 +698,10 @@ if [[ "${INSTALL_MODE}" == "complete" ]]; then
     require_command patch
     require_command cksum
 
-    for required_patch in "${SUNSHINE_STRICT_SELECTION_PATCH}" "${SUNSHINE_PORTAL_TOKEN_PATCH}"; do
-        if [[ ! -f "${required_patch}" ]]; then
-            echo "Error: Sunshine patch not found at ${required_patch}." >&2
-            exit 1
-        fi
-    done
+    if [[ ! -f "${SUNSHINE_STRICT_SELECTION_PATCH}" ]]; then
+        echo "Error: Sunshine patch not found at ${SUNSHINE_STRICT_SELECTION_PATCH}." >&2
+        exit 1
+    fi
 
     if ! command -v vainfo &>/dev/null; then
         echo "Warning: 'vainfo' is not installed; multi-GPU VA-API selection will be unavailable." >&2
@@ -776,13 +772,6 @@ if [[ "${INSTALL_MODE}" == "complete" ]]; then
         echo "Error: The Monitorize Sunshine strict-selection patch neither applies nor is fully applied." >&2
         echo "The Sunshine checkout is partially patched; reset external/sunshine and rerun." >&2
         exit 1
-    fi
-    if ! grep -q "SUNSHINE_PORTAL_TOKEN_SCOPE" "${SUNSHINE_SUBMODULE_DIR}/src/platform/linux/portalgrab.cpp"; then
-        echo "Applying Monitorize portal restore-token scope patch…"
-        if ! patch --batch --forward -d "${SUNSHINE_SUBMODULE_DIR}" -p1 < "${SUNSHINE_PORTAL_TOKEN_PATCH}"; then
-            echo "Error: Could not apply the Monitorize portal restore-token scope patch." >&2
-            exit 1
-        fi
     fi
     check_sunshine_node_modules_permissions
 fi

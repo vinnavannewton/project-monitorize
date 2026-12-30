@@ -392,9 +392,6 @@ check_sunshine_node_modules_permissions
             (sunshine / "src").mkdir()
             (sunshine / "src/video.cpp").write_text("MONITORIZE_STRICT_SELECTION_FAILED\n")
             (sunshine / "src/platform/linux").mkdir(parents=True)
-            (sunshine / "src/platform/linux/portalgrab.cpp").write_text(
-                "SUNSHINE_PORTAL_TOKEN_SCOPE\n"
-            )
             (repository / "packaging").mkdir()
             # video.cpp already carries the merged marker (as in the real
             # submodule); the strict patch must still apply its other hunks.
@@ -405,9 +402,6 @@ check_sunshine_node_modules_permissions
                 "--- a/src/nvhttp.cpp\n+++ b/src/nvhttp.cpp\n@@ -1 +1 @@\n-unpatched\n+patched\n"
                 "--- a/src/platform/linux/vulkan_encode.cpp\n+++ b/src/platform/linux/vulkan_encode.cpp\n"
                 "@@ -1 +1 @@\n-original encoder\n+strict encoder\n"
-            )
-            (repository / "packaging/sunshine-portal-token-scope.patch").write_text(
-                "test portal patch\n"
             )
 
             fake_bin = fixture / "bin"
@@ -596,8 +590,9 @@ exit 0
         self.assertIn("-G Ninja", script)
         self.assertIn("check_sunshine_node_modules_permissions", script)
         self.assertIn("Sunshine's generated npm cache is not writable", script)
-        self.assertIn("sunshine-portal-token-scope.patch", script)
-        self.assertIn("SUNSHINE_PORTAL_TOKEN_SCOPE", script)
+        self.assertNotIn("sunshine-portal-token-scope.patch", script)
+        self.assertNotIn("SUNSHINE_PORTAL_TOKEN_SCOPE", script)
+        self.assertFalse((ROOT / "packaging/sunshine-portal-token-scope.patch").exists())
         self.assertIn('authorize-source-maintenance.py" cache', script)
         self.assertIn("multi-GPU VA-API selection will be unavailable", script)
         self.assertIn("require_command patch", script)
