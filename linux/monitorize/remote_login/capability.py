@@ -25,8 +25,8 @@ def matching_engines(source,installed=ENGINE):
     except OSError:return False
 
 
-def source_engine_bundle(repository, *, bundle=None):
-    """Use the same local binary and web assets for drift checks and repair."""
+def _checkout_engines(repository, bundle=None):
+    """Yield local engines in selection order, even if their web assets are missing."""
     if bundle is None:
         from monitorize.platform.sunshine_service import _sunshine_bundles, get_sunshine_candidates
         assets_by_engine = dict(_sunshine_bundles())
@@ -35,15 +35,25 @@ def source_engine_bundle(repository, *, bundle=None):
         candidates = (bundle,)
     checkout = Path(repository).resolve()
     for engine, resources in candidates:
+        try:
+            binary = Path(engine).resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if binary.is_relative_to(checkout) and binary.is_file():
+            yield binary, resources
+
+
+def source_engine_bundle(repository, *, bundle=None):
+    """Repair requires both the engine and its matching assets in this checkout."""
+    checkout = Path(repository).resolve()
+    for binary, resources in _checkout_engines(checkout, bundle):
         if not resources:
             continue
         try:
-            binary = Path(engine).resolve(strict=True)
             assets = Path(resources).resolve(strict=True)
         except (OSError, RuntimeError):
             continue
-        if (binary.is_relative_to(checkout) and assets.is_relative_to(checkout)
-                and binary.is_file() and assets.is_dir()):
+        if assets.is_relative_to(checkout) and assets.is_dir():
             return binary, assets
     return None
 
@@ -52,7 +62,7 @@ def source_engine_update_error(*,repository=None,installed=ENGINE):
     """Only a source checkout with its own installed engine needs synchronization."""
     repository=Path(repository) if repository is not None else Path(__file__).resolve().parents[3]
     if not (repository/'linux/scripts/install.sh').is_file():return ''
-    selected = source_engine_bundle(repository)
+    selected = next(_checkout_engines(repository), None)
     if selected is None:
         return ''
     source, _ = selected
