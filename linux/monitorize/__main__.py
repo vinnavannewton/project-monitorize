@@ -32,6 +32,8 @@ def _use_light_tray(argv):
 
 
 def main():
+    from monitorize.platform.desktop_entries import cleanup_stale_source_desktop_entries
+    cleanup_stale_source_desktop_entries()
     argv = sys.argv[1:]
     if argv and (argv[0] in ('-h', '--help') or not argv[0].startswith('-')):
         from monitorize.host_cli import main as cli_main
