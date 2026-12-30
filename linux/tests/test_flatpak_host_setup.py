@@ -202,20 +202,40 @@ class FlatpakHostSetupCommandTests(unittest.TestCase):
                 return subprocess.CompletedProcess(cmd, 0, "alice\n", "")
             if cmd[-2:] == ["id", "-G"]:
                 return subprocess.CompletedProcess(cmd, 0, "1000 10\n", "")
+            if "/usr/bin/python3" in cmd and cmd[-1] == "988":
+                return subprocess.CompletedProcess(cmd, 0, "", "")
             return subprocess.CompletedProcess(cmd, 1, "", "")
 
-        fake_stat = MagicMock(st_mode=0o020660, st_gid=988)
+        # Sandbox /dev/uinput reports bwrap overflowgid 65534; host probe must be used.
+        fake_stat = MagicMock(st_mode=0o020660, st_gid=65534)
         with patch.object(system_setup, "_is_flatpak", return_value=True), \
              patch.object(system_setup.shutil, "which", return_value="/usr/bin/flatpak-spawn"), \
              patch.object(system_setup.subprocess, "run", side_effect=fake_run), \
              patch.object(system_setup.os, "stat", return_value=fake_stat), \
-             patch.object(system_setup.os, "access", return_value=False), \
-             patch.object(system_setup.input_access, "device_group_ready", return_value=True):
+             patch.object(system_setup.os, "access", return_value=False):
             status = system_setup._input_status()
         self.assertTrue(status["input_configured"])
         self.assertFalse(status["input_ready"])
         self.assertTrue(status["logout_required"])
         self.assertIn("Log out", status["input_message"])
+
+    def test_remote_login_bootstrap_rejects_immutable_host_before_auth(self):
+        import importlib.util
+        bootstrap_path = Path(__file__).resolve().parents[2] / "packaging/flatpak/remote-login-bootstrap.py"
+        spec = importlib.util.spec_from_file_location("remote_login_bootstrap_test", bootstrap_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        fake_vfs = MagicMock(f_flag=os.ST_RDONLY)
+        with patch.object(mod, "ASSETS", MagicMock(__truediv__=lambda _s, _n: MagicMock(is_file=lambda: True))), \
+             patch.object(mod, "host_prerequisites"), \
+             patch("monitorize.remote_login.setup_status.enrollment", return_value={}), \
+             patch.object(mod, "ENTRY", MagicMock(exists=lambda: False)), \
+             patch.object(mod.os, "statvfs", return_value=fake_vfs):
+            res = mod.status()
+        self.assertFalse(res["available"])
+        self.assertFalse(res["supported"])
+        self.assertEqual(res["reason"], "immutable_host")
+        self.assertIn("immutable", res["message"].lower())
 
     def test_setup_state_accepts_kms_bridge_action(self):
         receipt = setup_state.new_receipt(os.getuid(), ["input", "firewall", "kms_bridge"], "b" * 32)

@@ -39,6 +39,35 @@ class DirectWaylandSocketTests(unittest.TestCase):
         self.assertNotEqual(self.run_link().returncode, 0)
         self.assertFalse(self.destination.exists())
 
+    def test_queries_host_wayland_display_instead_of_sandbox_env(self):
+        import json
+        from unittest.mock import patch
+        from monitorize.platform.flatpak_wayland import DirectWaylandSocket
+
+        calls = []
+        app_dir = self.root / 'app' / 'com.vinnavan.monitorize'
+        app_dir.mkdir(parents=True)
+
+        def fake_run(cmd, **_kwargs):
+            calls.append(cmd)
+            if len(calls) == 1:
+                return subprocess.CompletedProcess(
+                    cmd, 0,
+                    json.dumps({'wayland_display': 'wayland-1', 'xdg_runtime_dir': str(self.root)}),
+                    '',
+                )
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+
+        with patch.dict(os.environ, {'WAYLAND_DISPLAY': 'wayland-0'}), \
+             patch('monitorize.platform.flatpak_wayland.subprocess.run', side_effect=fake_run), \
+             patch('monitorize.platform.flatpak_wayland.tempfile.mkdtemp', return_value=str(app_dir / 'monitorize-wayland-test')):
+            (app_dir / 'monitorize-wayland-test').mkdir()
+            sock = DirectWaylandSocket()
+            sock.close()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1][-2], str(self.root / 'wayland-1'))
+        self.assertNotIn('wayland-0', calls[1][-2])
+
 
 if __name__ == '__main__':
     unittest.main()

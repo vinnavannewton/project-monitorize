@@ -72,6 +72,15 @@ def status(desktop_backend='compositor'):
     if ENTRY.exists() and not RECEIPT.is_file():
         return dict(reason='host_support_external',
                     message='Update the existing Remote Login host support through its original installer.')
+    if not ENTRY.exists():
+        try:
+            if os.statvfs('/usr').f_flag & os.ST_RDONLY:
+                msg = 'Start at login screen cannot install its host support on a read-only /usr system (immutable host). Use Start after sign-in.'
+                return dict(available=False, supported=False, live_available=False,
+                            install_bundled=False, reason='immutable_host',
+                            message=msg, live_message=msg)
+        except OSError:
+            pass
     result = capability()
     if not result['supported']:
         return result

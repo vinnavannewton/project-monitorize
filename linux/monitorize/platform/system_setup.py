@@ -272,13 +272,66 @@ def _flatpak_host_input_group() -> tuple[int | None, bool, bool]:
         return None, False, False
 
 
+def _flatpak_host_uinput_healthy(group_gid: int) -> bool:
+    """Inspect host /dev/uinput ownership, mode, and POSIX ACL via flatpak-spawn."""
+    spawn = shutil.which('flatpak-spawn')
+    if not spawn:
+        return False
+    probe = (
+        "import os, shutil, stat, subprocess, sys\n"
+        "gid = int(sys.argv[1])\n"
+        "try:\n"
+        "    st = os.stat('/dev/uinput')\n"
+        "except OSError:\n"
+        "    sys.exit(1)\n"
+        "if not stat.S_ISCHR(st.st_mode):\n"
+        "    sys.exit(1)\n"
+        "getfacl = shutil.which('getfacl', path='/usr/sbin:/usr/bin:/sbin:/bin')\n"
+        "if getfacl:\n"
+        "    res = subprocess.run([getfacl, '-p', '-n', '/dev/uinput'], capture_output=True, text=True, check=False, timeout=3)\n"
+        "    if res.returncode == 0:\n"
+        "        mask = 7\n"
+        "        entries = []\n"
+        "        for raw in res.stdout.splitlines():\n"
+        "            line = raw.split('#', 1)[0].strip()\n"
+        "            if not line:\n"
+        "                continue\n"
+        "            parts = line.split(':')\n"
+        "            if len(parts) != 3:\n"
+        "                continue\n"
+        "            tag, qual, perms = parts\n"
+        "            bits = (4 if 'r' in perms else 0) | (2 if 'w' in perms else 0) | (1 if 'x' in perms else 0)\n"
+        "            if tag == 'mask':\n"
+        "                mask = bits\n"
+        "            elif tag == 'group':\n"
+        "                entries.append((qual, bits))\n"
+        "        eff = 0\n"
+        "        for qual, bits in entries:\n"
+        "            if (qual == '' and st.st_gid == gid) or (qual.isdigit() and int(qual) == gid):\n"
+        "                eff |= bits & mask\n"
+        "        sys.exit(0 if (eff & 6) == 6 else 1)\n"
+        "sys.exit(0 if (st.st_gid == gid and (st.st_mode & 0o060) == 0o060) else 1)\n"
+    )
+    try:
+        res = subprocess.run(
+            [spawn, '--host', '--directory=/', '/usr/bin/python3', '-I', '-c', probe, str(group_gid)],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5, check=False,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def _input_status() -> dict[str, object]:
     configured = False
     device_healthy = False
     group_gid = None
     current_member = False
-    if _is_flatpak():
+    in_flatpak = _is_flatpak()
+    if in_flatpak:
         group_gid, current_member, configured = _flatpak_host_input_group()
+        if group_gid is not None:
+            device_healthy = _flatpak_host_uinput_healthy(group_gid)
     else:
         try:
             group = grp.getgrnam('monitorize-input')
@@ -290,7 +343,8 @@ def _input_status() -> dict[str, object]:
             pass
     try:
         node = os.stat('/dev/uinput')
-        device_healthy = bool(group_gid is not None and input_access.device_group_ready(node, group_gid))
+        if not in_flatpak:
+            device_healthy = bool(group_gid is not None and input_access.device_group_ready(node, group_gid))
         ready = stat.S_ISCHR(node.st_mode) and os.access('/dev/uinput', os.R_OK | os.W_OK)
         if ready:
             descriptor = os.open('/dev/uinput', os.O_WRONLY | os.O_NONBLOCK | os.O_CLOEXEC)
