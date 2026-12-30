@@ -520,6 +520,129 @@ class UiAsyncTest(unittest.TestCase):
         self.assertEqual(responses[-1]['repair_kind'], '')
         self.assertIn('Package database unavailable', responses[-1]['repair_message'])
 
+    def test_get_remote_login_setup_status_keeps_package_queries_off_gui_thread(self):
+        import os
+        import subprocess
+        from monitorize.platform import remote_login_repair, system_setup
+
+        backend = self.make_backend()
+        main_thread = threading.get_ident()
+        owner_threads = []
+        run_threads = []
+        entered = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        responses = []
+        backend.remoteLoginRepairOptionsReady.connect(responses.append)
+
+        real_is_file = Path.is_file
+        real_isfile = os.path.isfile
+        real_owning = remote_login_repair.owning_package_manager
+
+        def fake_is_file(path_obj):
+            if str(path_obj) == '/usr/bin/rpm':
+                return True
+            return real_is_file(path_obj)
+
+        def tracked_owning(path):
+            owner_threads.append(threading.get_ident())
+            return real_owning(path)
+
+        def fake_run(command, **kwargs):
+            run_threads.append(threading.get_ident())
+            entered.set()
+            release.wait(3)
+            return subprocess.CompletedProcess(command, 1, '', '')
+
+        capability = dict(supported=True, manager='gdm.service', compositor='gnome',
+                          validated=True, message='Supported')
+        host = dict(available=False, reason='missing_assets', protocols={},
+                    message='Remote-login file is missing')
+        with patch.object(system_setup, '_is_flatpak', return_value=False), \
+             patch('monitorize.desktop.backend.os.path.isfile',
+                   side_effect=lambda path: False if path == '/.flatpak-info' else real_isfile(path)), \
+             patch('monitorize.config.settings.load_display_settings',
+                   return_value={'virtual_display_creator': 'native'}), \
+             patch('monitorize.remote_login.setup_status.ENTRY', Path(self.temp.name) / 'absent-entry'), \
+             patch('monitorize.remote_login.settings.SETTINGS', Path(self.temp.name) / 'absent-settings.json'), \
+             patch('monitorize.remote_login.display_managers.manager_capabilities', return_value=capability), \
+             patch('monitorize.platform.remote_login_host.host_readiness', return_value=host), \
+             patch.object(remote_login_repair.Path, 'is_file', autospec=True, side_effect=fake_is_file), \
+             patch.object(remote_login_repair, 'ENGINE', Path(self.temp.name) / 'absent-engine'), \
+             patch.object(remote_login_repair, 'HELPER', Path(self.temp.name) / 'absent-repair'), \
+             patch.object(remote_login_repair.shutil, 'which', return_value='/usr/bin/pkexec'), \
+             patch('monitorize.remote_login.capability.source_engine_update_error', return_value='mismatch'), \
+             patch.object(remote_login_repair, 'owning_package_manager', side_effect=tracked_owning), \
+             patch.object(remote_login_repair.subprocess, 'run', side_effect=fake_run):
+            initial = backend.getRemoteLoginSetupStatus()
+            self.assertEqual(owner_threads, [])
+            self.assertEqual(run_threads, [])
+            self.assertEqual(initial['reason'], 'missing_assets')
+            self.assertFalse(initial['available'])
+            self.assertFalse(initial.get('install_source'))
+            self.assertTrue(entered.wait(1), 'Package probe did not run in background worker')
+            release.set()
+            self.wait_for(backend.remoteLoginRepairOptionsReady)
+            self.assertTrue(owner_threads)
+            self.assertTrue(run_threads)
+            self.assertNotIn(main_thread, owner_threads)
+            self.assertNotIn(main_thread, run_threads)
+            self.assertEqual(responses[-1]['repair_kind'], 'source')
+            self.assertTrue(responses[-1]['install_source'])
+            self.assertTrue(responses[-1]['available'])
+            self.assertTrue(responses[-1]['live_available'])
+            self.assertIn('install the host build', responses[-1]['message'])
+
+            # Subsequent status read reuses cached repair_kind without querying on the GUI thread.
+            prior_runs = len(run_threads)
+            cached = backend.getRemoteLoginSetupStatus()
+            self.assertTrue(cached['install_source'])
+            self.assertTrue(cached['available'])
+            self.assertEqual(cached['repair_kind'], 'source')
+            self.assertNotIn(main_thread, owner_threads)
+            self.assertNotIn(main_thread, run_threads)
+            release.set()
+            self.wait_for(backend.remoteLoginRepairOptionsReady)
+            self.assertGreater(len(run_threads), prior_runs)
+            self.assertNotIn(main_thread, run_threads)
+
+    def test_init_and_complete_system_setup_skip_package_owner_queries_on_gui_thread(self):
+        from monitorize.platform import remote_login_repair, system_setup
+
+        main_thread = threading.get_ident()
+        owner_threads = []
+
+        def tracked_owning(_path):
+            owner_threads.append(threading.get_ident())
+            return ''
+
+        with patch.object(system_setup, 'HELPER', Path(self.temp.name) / 'absent-helper'), \
+             patch.object(system_setup, '_is_flatpak', return_value=False), \
+             patch('monitorize.desktop.backend._is_flatpak', return_value=False), \
+             patch.object(system_setup.shutil, 'which', return_value='/usr/bin/pkexec'), \
+             patch.object(remote_login_repair, 'owning_package_manager', side_effect=tracked_owning), \
+             patch('monitorize.desktop.backend.get_local_ip', return_value='192.0.2.1'), \
+             patch('monitorize.desktop.backend.load_general_settings', return_value={}), \
+             patch('monitorize.desktop.backend.load_presets', return_value=[]), \
+             patch('monitorize.desktop.backend.find_sunshine_command', return_value=None), \
+             patch('monitorize.desktop.backend.StreamingController'):
+            backend = MonitorizeBackend('sway')
+            backend.streaming._vkms_retiring = {}
+            backend.streaming.streaming = False
+            backend.streaming.third_streaming = False
+            self.addCleanup(backend.close)
+            self.assertEqual(owner_threads, [])
+
+            process = Mock()
+            backend._system_setup_process = process
+            backend._complete_system_setup({'success': True})
+            self.assertEqual(owner_threads, [])
+
+            backend.requestSystemSetupStatus()
+            self.wait_for(backend.systemSetupStatusReady)
+        self.assertTrue(owner_threads)
+        self.assertNotIn(main_thread, owner_threads)
+
     def test_window_visibility_before_backend_initialization(self):
         window = Mock(spec=["isVisible", "isMinimized"])
         window.isVisible.return_value = False

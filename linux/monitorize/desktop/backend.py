@@ -395,6 +395,7 @@ class MonitorizeBackend(QObject):
         self._pending_login_after_boot_disable = -1
         self._remote_repair_options_busy = False
         self._remote_repair_options = {'repair_kind': '', 'repair_needed': False, 'repair_message': ''}
+        self._last_remote_login_status = None
         self._remoteLoginRepairOptionsWorkerFinished.connect(self._finish_remote_repair_options)
         self._remoteLoginSetupWorkerFinished.connect(self._finish_remote_login_setup)
         self._boot_wifi_client = None
@@ -507,7 +508,7 @@ class MonitorizeBackend(QObject):
         self._setupStatusChecked.connect(self._finish_setup_status)
         # The page checks host authorization and devices in its worker.
         self._system_setup_available = (bool(flatpak_host_setup_paths()) if _is_flatpak()
-                                        else bool(get_system_setup_status()["available"]))
+                                        else bool(get_system_setup_status(check_package_owner=False)["available"]))
         self._system_setup_decided = bool(
             general.get("system_setup_decided", False)
         )
@@ -647,10 +648,15 @@ class MonitorizeBackend(QObject):
 
     @pyqtSlot(result="QVariantMap")
     def getRemoteLoginSetupStatus(self):
-        from monitorize.platform.system_setup import remote_login_setup_status
+        from monitorize.platform.system_setup import (
+            apply_source_install_repair_options,
+            remote_login_setup_status,
+        )
         # Enrollment must be current when setup completion handlers read enabled.
         # Package database queries and source-engine hashing belong off the GUI thread.
-        status = remote_login_setup_status()
+        status = remote_login_setup_status(include_repair_options=False)
+        self._last_remote_login_status = dict(status)
+        status = apply_source_install_repair_options(status, self._remote_repair_options)
         self._refresh_remote_repair_options()
         return {**status, **self._remote_repair_options}
 
@@ -678,7 +684,22 @@ class MonitorizeBackend(QObject):
         if self._closing:
             return
         self._remote_repair_options = dict(result)
-        self.remoteLoginRepairOptionsReady.emit(self._remote_repair_options)
+        payload = dict(self._remote_repair_options)
+        last_status = getattr(self, '_last_remote_login_status', None)
+        if last_status is not None:
+            from monitorize.platform.system_setup import (
+                _can_install_source_remote_login,
+                apply_source_install_repair_options,
+            )
+            if _can_install_source_remote_login(last_status):
+                updated = apply_source_install_repair_options(last_status, self._remote_repair_options)
+                payload.update(
+                    available=updated['available'],
+                    live_available=updated['live_available'],
+                    install_source=bool(updated.get('install_source')),
+                    message=updated['message'],
+                )
+        self.remoteLoginRepairOptionsReady.emit(payload)
 
     @pyqtSlot(str)
     def copySettingsMessage(self, message):
@@ -1714,7 +1735,7 @@ class MonitorizeBackend(QObject):
     def applySystemSetup(self, enable_input: bool, enable_firewall: bool):
         result = apply_system_setup(enable_input, enable_firewall)
         if not _is_flatpak():
-            self._set_setup_available(bool(get_system_setup_status()["available"]))
+            self._set_setup_available(bool(get_system_setup_status(check_package_owner=False)["available"]))
         return result
 
     @pyqtProperty(bool, notify=systemSetupRunningChanged)
@@ -1851,7 +1872,7 @@ class MonitorizeBackend(QObject):
             self.refreshVkmsAuthorization()
             return
         if not _is_flatpak():
-            self._set_setup_available(bool(get_system_setup_status()["available"]))
+            self._set_setup_available(bool(get_system_setup_status(check_package_owner=False)["available"]))
         from monitorize.platform.system_setup import save_setup_progress
         if result.get('actions') and not save_setup_progress(result['actions']):
             result = {**result, 'success': False, 'message': result.get('message', '') + ' Could not save setup progress. Check configuration directory permissions.'}

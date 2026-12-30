@@ -180,7 +180,7 @@ def run_terminal_authorized(action, *arguments):
     try:
         terminal = open('/dev/tty', 'r+b', buffering=0)
     except OSError:
-        return run_authorized(authorized_command(action, *arguments, terminal=True),
+        return run_authorized(authorized_command(action, *arguments, terminal=False),
                               capture_output=True, text=True, check=False)
     with terminal:
         attributes = None

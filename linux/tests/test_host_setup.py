@@ -192,6 +192,22 @@ class HostSetupTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertIn('error:', result.stderr)
 
+    def test_flatpak_non_tty_fallback_disables_internal_pkexec_agent(self):
+        from monitorize.platform import flatpak_remote_login
+
+        completed = subprocess.CompletedProcess([], 0, '{"success": true}', '')
+        with patch('monitorize.platform.flatpak_remote_login.open', side_effect=OSError('No tty'), create=True), \
+             patch.object(flatpak_remote_login, 'host_command', return_value=['flatpak-spawn', '--host', '--directory=/']), \
+             patch('monitorize.platform.polkit_agent.run_authorized', return_value=completed) as run:
+            result = flatpak_remote_login.run_terminal_authorized('disable')
+        self.assertIs(result, completed)
+        command = run.call_args.args[0]
+        self.assertIn('--disable-internal-agent', command)
+        self.assertEqual(command, [
+            'flatpak-spawn', '--host', '--directory=/', '/usr/bin/pkexec',
+            '--disable-internal-agent', flatpak_remote_login.HELPER, '--remote-login', 'disable',
+        ])
+
     def test_successful_boot_timeout_updates_desktop_saved_timeout(self):
         with patch.object(host_setup, '_terminal_protocol', return_value=True), \
              patch.object(host_setup, '_boot_request', return_value={'success': True}) as request, \

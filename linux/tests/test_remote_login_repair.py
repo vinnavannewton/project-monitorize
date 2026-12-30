@@ -228,6 +228,16 @@ class RepairTests(unittest.TestCase):
              patch.object(client.subprocess, 'run', side_effect=query):
             self.assertEqual(client.owning_package_manager(Path('/usr/libexec/monitorize/sunshine')), 'rpm')
 
+    def test_owning_package_manager_uses_subprocess_without_polkit_retry(self):
+        with patch.object(client.Path, 'is_file', return_value=True), \
+             patch.object(client, 'run_authorized') as authorize, \
+             patch.object(client.subprocess, 'run',
+                          return_value=subprocess.CompletedProcess([], 127, '', 'failed')) as run:
+            with self.assertRaises(ValueError):
+                client.owning_package_manager(Path('/usr/libexec/monitorize/sunshine'))
+        authorize.assert_not_called()
+        run.assert_called_once()
+
     def test_package_owned_assets_have_no_graphical_reinstall_action(self):
         with patch.object(client, 'owning_package_manager', return_value='pacman'), \
              patch.object(client.Path, 'exists', return_value=True), \

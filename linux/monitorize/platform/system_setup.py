@@ -149,17 +149,18 @@ def _is_flatpak_supported_arguments(arguments) -> bool:
     return bool(arguments)
 
 
-def source_bootstrap_command(arguments):
+def source_bootstrap_command(arguments, *, check_package_owner=True):
     repository=Path(__file__).resolve().parents[3]
     script=repository/'scripts/source-maintenance.py'
     if not script.is_file():return None
-    from monitorize.platform.remote_login_repair import owning_package_manager
-    if owning_package_manager(HELPER):return None
+    if check_package_owner:
+        from monitorize.platform.remote_login_repair import owning_package_manager
+        if owning_package_manager(HELPER):return None
     pkexec=shutil.which('pkexec')
     return [pkexec,'--disable-internal-agent','/usr/bin/python3','-I',str(script),'bootstrap','--',*arguments] if pkexec else None
 
 
-def setup_helper_command(arguments):
+def setup_helper_command(arguments, *, check_package_owner=True):
     if _is_flatpak():
         if _is_flatpak_supported_arguments(arguments):
             return flatpak_setup_command(arguments)
@@ -183,7 +184,7 @@ def setup_helper_command(arguments):
         pkexec=shutil.which('pkexec')
         if pkexec:return [pkexec,'--disable-internal-agent',str(HELPER),*arguments],None
         return None,{'success':False,'message':'Polkit (pkexec) is not installed.'}
-    command=source_bootstrap_command(arguments)
+    command=source_bootstrap_command(arguments, check_package_owner=check_package_owner)
     if command:return command,None
     return None,{'success':False,'code':'prerequisite_missing','message':'A trusted installed system setup helper is required. Native package files remain managed by their package manager.'}
 
@@ -346,10 +347,10 @@ def _input_ready() -> bool:
     return bool(_input_status()['input_ready'])
 
 
-def get_system_setup_status() -> dict[str, object]:
+def get_system_setup_status(*, check_package_owner=True) -> dict[str, object]:
     """Separate saved enrollment, current session membership and device access."""
     try:
-        command, error = setup_helper_command(['--input'])
+        command, error = setup_helper_command(['--input'], check_package_owner=check_package_owner)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         command, error = None, {'message': str(exc)}
     from PyQt6.QtCore import QSettings
@@ -519,7 +520,32 @@ def parse_system_setup_result(returncode, stdout, stderr, expected_request_id=No
     return response
 
 
-def remote_login_setup_status():
+def _can_install_source_remote_login(status):
+    if _is_flatpak():
+        return False
+    source_stage = Path(__file__).resolve().parents[3] / 'scripts/stage-remote-login.py'
+    if not (source_stage.is_file() and status.get('reason') == 'missing_assets'
+            and status.get('supported') and not status.get('enabled')
+            and status.get('requested_desktop_backend') == 'compositor'):
+        return False
+    from monitorize.remote_login.setup_status import ENTRY
+    from monitorize.remote_login.settings import SETTINGS
+    return not ENTRY.exists() and not SETTINGS.exists()
+
+
+def apply_source_install_repair_options(status, options):
+    if options.get('repair_kind') == 'source' and _can_install_source_remote_login(status):
+        return {
+            **status,
+            'available': True,
+            'live_available': True,
+            'install_source': True,
+            'message': 'Monitorize will install the host build for login-screen streaming after approval.',
+        }
+    return status
+
+
+def remote_login_setup_status(*, include_repair_options=True):
     """Read enrollment metadata only; does not contact or activate a service."""
     from monitorize.config.settings import load_display_settings
 
@@ -533,14 +559,9 @@ def remote_login_setup_status():
 
     source_stage = Path(__file__).resolve().parents[3] / 'scripts/stage-remote-login.py'
     result = status(profile_variant='native',source_install=source_stage.is_file(),requested_desktop_backend=desktop_backend)
-    if (source_stage.is_file() and result.get('reason') == 'missing_assets'
-            and result.get('supported') and not result.get('enabled') and desktop_backend == 'compositor'):
+    if include_repair_options and _can_install_source_remote_login(result):
         from monitorize.platform.remote_login_repair import repair_options
-        from monitorize.remote_login.setup_status import ENTRY
-        from monitorize.remote_login.settings import SETTINGS
-        if not ENTRY.exists() and not SETTINGS.exists() and repair_options().get('repair_kind') == 'source':
-            result.update(available=True, live_available=True, install_source=True,
-                          message='Monitorize will install the host build for login-screen streaming after approval.')
+        result = apply_source_install_repair_options(result, repair_options())
     return result
 
 

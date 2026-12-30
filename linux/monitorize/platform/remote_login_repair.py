@@ -20,7 +20,7 @@ def owning_package_manager(path):
     for manager, command in commands:
         if not Path(command[0]).is_file():
             continue
-        result = run_authorized([*command, str(path)], capture_output=True, text=True, timeout=5, check=False)
+        result = subprocess.run([*command, str(path)], capture_output=True, text=True, timeout=5, check=False)
         if result.returncode not in (0, 1):
             raise ValueError('Could not verify installed file ownership. Repair through your package manager.')
         if result.returncode == 0:
