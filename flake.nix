@@ -100,7 +100,7 @@
             users.groups.monitorize-input = { };
 
             services.udev.extraRules = ''
-              KERNEL=="uinput", MODE="0660", GROUP="monitorize-input"
+              KERNEL=="uinput", MODE="0660", GROUP="monitorize-input", OPTIONS+="static_node=uinput"
             '';
 
             services.avahi = {

@@ -60,7 +60,7 @@ class TimeoutTests(unittest.TestCase):
         with patch.object(system_setup,'remote_login_setup_status',return_value=dict(available=True,enabled=True)),patch.object(Path,'read_text',return_value='DISPLAY_IDLE_TIMEOUT_PROTOCOL = 1'),patch.object(system_setup.shutil,'which',return_value='/usr/bin/pkexec'),patch.object(system_setup.subprocess,'run') as run:
             run.return_value=SimpleNamespace(returncode=0,stdout='{"success":true}',stderr='')
             self.assertTrue(system_setup.apply_display_idle_timeout(60)['success'])
-            self.assertEqual(run.call_args.args[0],['/usr/bin/pkexec',str(system_setup.HELPER),'--remote-login','timeout','--display-idle-timeout','60'])
+            self.assertEqual(run.call_args.args[0],['/usr/bin/pkexec','--disable-internal-agent',str(system_setup.HELPER),'--remote-login','timeout','--display-idle-timeout','60'])
             run.reset_mock();self.assertFalse(system_setup.apply_display_idle_timeout(True)['success']);run.assert_not_called()
 
 

@@ -21,7 +21,10 @@ class NiriLayout:
         if os.path.isfile('/.flatpak-info'):
             command = ['flatpak-spawn', '--host', '--directory=/', 'niri', 'msg', '--json', *args]
         else:
-            socket = Path(os.environ.get('NIRI_SOCKET', ''))
+            address = os.environ.get('NIRI_SOCKET')
+            if not address:
+                raise RuntimeError('NIRI_SOCKET is unset. Run from the Niri session.')
+            socket = Path(address)
             info = socket.stat()
             if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
                 raise RuntimeError('Niri IPC socket does not belong to this user.')

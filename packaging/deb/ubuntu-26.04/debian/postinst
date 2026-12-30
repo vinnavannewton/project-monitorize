@@ -7,8 +7,8 @@ case "$1" in
             addgroup --system monitorize-input
         fi
         udevadm control --reload-rules >/dev/null 2>&1 || true
-        udevadm trigger --subsystem-match=misc --sysname-match=uinput >/dev/null 2>&1 || true
         modprobe uinput >/dev/null 2>&1 || true
+        udevadm trigger --subsystem-match=misc --sysname-match=uinput >/dev/null 2>&1 || true
         setcap cap_sys_admin,cap_sys_nice+p /usr/libexec/monitorize/sunshine
         /usr/bin/python3 -I /usr/libexec/monitorize/remote-login/package-guard.py --resume
         ;;

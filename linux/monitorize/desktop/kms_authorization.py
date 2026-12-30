@@ -201,8 +201,9 @@ class KmsAuthorization(QObject):
         process.deleteLater()
         if not self.request:
             self.changed.emit();return
-        if can_retry_agent(code, stdout, stderr) and not self.request.get('agent_retried'):
-            self.request['agent_retried']=True
+        attempts = self.request.get('agent_attempts', 0)
+        if attempts < 3 and can_retry_agent(code, stdout, stderr):
+            self.request['agent_attempts'] = attempts + 1
             if start_agent():
                 self.request['targets'].insert(0,self.request['active_target'])
                 QTimer.singleShot(500,self._next)

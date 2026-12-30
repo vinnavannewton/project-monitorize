@@ -203,8 +203,11 @@ def _flatpak_host_verify():
         value['installed'] = True
         value['version'] = str(meta.get('version') or '') or value.get('version', '')
         if meta.get('reboot'):
-            marker = json.loads(meta['reboot'])
-            if marker.get('boot_id') == Path('/proc/sys/kernel/random/boot_id').read_text().strip():
+            try:
+                marker = json.loads(meta['reboot'])
+            except (OSError, ValueError):
+                marker = None
+            if value.get('state') == 'working' and isinstance(marker, dict) and marker.get('boot_id') == Path('/proc/sys/kernel/random/boot_id').read_text().strip():
                 value.update(state='restart_required', message='System restart required', reboot_required=True)
         details = [str(value.get('detail', ''))]
         details.extend(f"{check.get('name', '')}: {check.get('detail', '')}" for check in value.get('checks', [])
@@ -542,8 +545,11 @@ def verify():
         value['installed'] = True
         value['version'] = VERSION.read_text().strip() if VERSION.is_file() else value.get('version', '')
         if REBOOT_RECORD.is_file():
-            marker = json.loads(REBOOT_RECORD.read_text())
-            if marker.get('boot_id') == Path('/proc/sys/kernel/random/boot_id').read_text().strip():
+            try:
+                marker = json.loads(REBOOT_RECORD.read_text())
+            except (OSError, ValueError):
+                marker = None
+            if value.get('state') == 'working' and isinstance(marker, dict) and marker.get('boot_id') == Path('/proc/sys/kernel/random/boot_id').read_text().strip():
                 value.update(state='restart_required', message='System restart required', reboot_required=True)
         details = [str(value.get('detail', ''))]
         details.extend(f"{check.get('name', '')}: {check.get('detail', '')}" for check in value.get('checks', [])

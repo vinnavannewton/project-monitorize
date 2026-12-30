@@ -37,7 +37,7 @@ class PrimarySettingClientTests(unittest.TestCase):
         with patch.object(system_setup,'remote_login_setup_status',return_value=status),patch.object(system_setup,'login_display_policy_available',return_value=True),patch.object(system_setup.shutil,'which',return_value='/usr/bin/pkexec'),patch.object(system_setup.subprocess,'run') as run:
             run.return_value=SimpleNamespace(returncode=0,stdout='{"success":true,"reboot_required":true}',stderr='')
             self.assertTrue(system_setup.apply_login_virtual_display(True)['success'])
-            self.assertEqual(run.call_args.args[0],['/usr/bin/pkexec',str(system_setup.HELPER),'--remote-login','login-virtual-on'])
+            self.assertEqual(run.call_args.args[0],['/usr/bin/pkexec','--disable-internal-agent',str(system_setup.HELPER),'--remote-login','login-virtual-on'])
             self.assertTrue(system_setup.apply_login_virtual_display(False)['success'])
             self.assertEqual(run.call_args.args[0][-1],'login-virtual-off')
             run.return_value=SimpleNamespace(returncode=1,stdout='',stderr='Cancelled')

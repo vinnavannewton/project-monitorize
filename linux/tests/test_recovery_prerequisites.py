@@ -67,16 +67,21 @@ class RecoveryAssetsTests(unittest.TestCase):
         with patch.object(m.subprocess,'run',return_value=subprocess.CompletedProcess([],0)):
             with self.assertRaisesRegex(ValueError,'Another'):m.start_networkmanager(run)
             run.assert_not_called()
-        run=Mock(side_effect=['loaded','disabled'])
-        with patch.object(m.subprocess,'run',return_value=subprocess.CompletedProcess([],3)):
+        run=Mock(side_effect=['loaded'])
+        with patch.object(m.subprocess,'run',return_value=subprocess.CompletedProcess([],3,'disabled')):
             with self.assertRaisesRegex(ValueError,'configured'):m.start_networkmanager(run)
         self.assertFalse(any('start' in call.args[0] for call in run.call_args_list))
 
     def test_network_start_is_verified(self):
-        m=self.module;run=Mock(side_effect=['loaded','enabled','','active'])
-        with patch.object(m.subprocess,'run',return_value=subprocess.CompletedProcess([],3)):
+        m=self.module;run=Mock(side_effect=['loaded','','active'])
+        def probe(args, **kwargs):
+            if args[1] == 'is-enabled':
+                return subprocess.CompletedProcess(args, 0, 'enabled')
+            return subprocess.CompletedProcess(args, 0 if args[-1] == 'iwd.service' else 3)
+
+        with patch.object(m, '_nm_uses_iwd', return_value=True), patch.object(m.subprocess, 'run', side_effect=probe):
             self.assertTrue(m.start_networkmanager(run)['success'])
-        self.assertIn('start',run.call_args_list[2].args[0])
+        self.assertIn('start',run.call_args_list[1].args[0])
 
 
 class SourceMaintenanceTests(unittest.TestCase):
@@ -180,5 +185,5 @@ class SourceAuthorizationLauncherTests(unittest.TestCase):
                 self.assertEqual(module.main(),126)
                 # Isolate the privileged interpreter and prevent root-owned
                 # bytecode from being left in the user's source checkout.
-                self.assertEqual(authorize.call_args.args[0],['/usr/bin/pkexec','/usr/bin/python3','-I','-B',str(ROOT/'scripts/source-maintenance.py'),action])
+                self.assertEqual(authorize.call_args.args[0],['/usr/bin/pkexec','--disable-internal-agent','/usr/bin/python3','-I','-B',str(ROOT/'scripts/source-maintenance.py'),action])
                 authorize.assert_called_once()

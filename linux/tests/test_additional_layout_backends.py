@@ -96,6 +96,11 @@ class NiriServer(NiriLayout):
 
 
 class BackendRecoveryTests(unittest.TestCase):
+    def test_empty_niri_socket_reports_missing_session(self):
+        with patch.dict('os.environ', {'NIRI_SOCKET': ''}), patch('os.path.isfile', return_value=False):
+            with self.assertRaisesRegex(RuntimeError, 'NIRI_SOCKET'):
+                NiriLayout().run('outputs')
+
     def backends(self):return [XServer(),NiriServer()]
 
     def test_niri_restores_monitor_left_of_and_above_origin(self):
@@ -241,7 +246,7 @@ class NiriCommandTests(unittest.TestCase):
         import stat
         backend=NiriLayout()
         values=[SimpleNamespace(st_mode=stat.S_IFSOCK|0o600,st_uid=os.getuid(),st_dev=1,st_ino=i) for i in (11,12)]
-        with patch('monitorize.platform.niri_layout.Path.stat',side_effect=values),patch('monitorize.platform.niri_layout.subprocess.run',return_value=subprocess.CompletedProcess([],0,'{}','')) as command:
+        with patch.dict(os.environ, {'NIRI_SOCKET': '/run/user/test/niri'}), patch('monitorize.platform.niri_layout.Path.stat',side_effect=values),patch('monitorize.platform.niri_layout.subprocess.run',return_value=subprocess.CompletedProcess([],0,'{}','')) as command:
             backend.run('outputs')
             with self.assertRaisesRegex(RuntimeError,'changed'):backend.run('output','eDP-1','off')
             self.assertEqual(command.call_count,1)

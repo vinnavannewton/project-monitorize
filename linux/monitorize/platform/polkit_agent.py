@@ -14,6 +14,8 @@ MARKERS=('no authentication agent','no polkit authentication agent',
          'cannot register authentication agent','failed to register authentication agent',
          'error creating textual authentication agent')
 AGENTS=(
+    '/usr/lib/x86_64-linux-gnu/libexec/kf6/polkit-kde-authentication-agent-1',
+    '/usr/lib/aarch64-linux-gnu/libexec/kf6/polkit-kde-authentication-agent-1',
     '/usr/libexec/kf6/polkit-kde-authentication-agent-1',
     '/usr/libexec/kf5/polkit-kde-authentication-agent-1',
     '/usr/lib64/libexec/polkit-kde-authentication-agent-1',
