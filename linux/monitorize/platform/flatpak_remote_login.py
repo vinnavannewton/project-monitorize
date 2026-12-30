@@ -168,7 +168,7 @@ def controller_request(action, payload=None):
 
 def authorized_command(action, *arguments, terminal=False):
     if terminal:
-        return [*host_command(), '/usr/bin/pkexec', ENTRY, '--terminal', '--remote-login', action, *arguments]
+        return [*host_command(), '/usr/bin/pkexec', HELPER, '--remote-login', action, *arguments]
     return [*host_command(), '/usr/bin/pkexec', '--disable-internal-agent',
             HELPER, '--remote-login', action, *arguments]
 

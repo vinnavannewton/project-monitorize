@@ -12,7 +12,7 @@ import termios
 import tty
 
 
-_ENTRY = '/usr/libexec/monitorize/remote-login/entry.py'
+_HELPER = '/usr/libexec/monitorize/monitorize-system-setup'
 _PKEXEC = '/usr/bin/pkexec'
 _PKTTYAGENT = '/usr/bin/pkttyagent'
 _ACTIONS = frozenset((
@@ -32,7 +32,7 @@ def _authorized_command(arguments):
             raise ValueError('Invalid Remote Login timeout.')
     elif action not in _ACTIONS or options:
         raise ValueError('Unsupported Flatpak Remote Login authorization.')
-    return [_PKEXEC, _ENTRY, '--terminal', '--remote-login', action, *options]
+    return [_PKEXEC, _HELPER, '--remote-login', action, *options]
 
 
 def _write_all(fd, data):

@@ -162,7 +162,7 @@ class HostSetupTest(unittest.TestCase):
         self.assertTrue(response['configured'])
         self.assertTrue(response['reboot_required'])
 
-    def test_terminal_authorization_uses_a_distinct_installed_path(self):
+    def test_terminal_authorization_selects_action_specific_policy(self):
         completed = subprocess.CompletedProcess([], 0, '{"success":true}', '')
         with patch.object(host_setup, '_read'), patch.object(host_setup.os, 'access', return_value=True), \
              patch.object(host_setup, '_terminal_protocol', return_value=True), \
@@ -170,8 +170,27 @@ class HostSetupTest(unittest.TestCase):
             result = host_setup._run_installed(system_setup.HELPER, ['--remote-login', 'disable'], terminal=True)
         self.assertTrue(result['success'])
         self.assertEqual(run.call_args.args[0], [
-            '/usr/bin/pkexec', str(host_setup._TERMINAL_ENTRY), '--terminal', '--remote-login', 'disable',
+            '/usr/bin/pkexec', str(system_setup.HELPER), '--remote-login', 'disable',
         ])
+
+    def test_terminal_cannot_wrap_or_reorder_restricted_setup_actions(self):
+        import sys
+        from monitorize.remote_login.terminal import _authorized_command
+        from monitorize.platform.flatpak_remote_login import authorized_command
+        expected = ['/usr/bin/pkexec', str(system_setup.HELPER), '--remote-login', 'disable']
+        self.assertEqual(_authorized_command(['disable']), expected)
+        with patch('monitorize.platform.flatpak_remote_login.host_command', return_value=['host']):
+            self.assertEqual(authorized_command('disable', terminal=True), ['host', *expected])
+
+        helper = ROOT / 'packaging/common/monitorize-system-setup'
+        for arguments in (['--terminal', '--remote-login', 'disable'],
+                          ['--kms-device', '1', '--kms-binary', '/fake', '--kms-inode', '2'],
+                          ['--remote-login=disable'], ['--remote-log', 'disable']):
+            with self.subTest(arguments=arguments):
+                result = subprocess.run([sys.executable, '-I', str(helper), *arguments],
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('error:', result.stderr)
 
     def test_successful_boot_timeout_updates_desktop_saved_timeout(self):
         with patch.object(host_setup, '_terminal_protocol', return_value=True), \

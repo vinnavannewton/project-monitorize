@@ -11,6 +11,8 @@ if sys.argv[1:2] == ['--terminal']:
     def main():
         if os.geteuid() != 0 or not os.environ.get('PKEXEC_UID', '').isdigit():
             raise SystemExit('Use Monitorize terminal authorization.')
+        if len(sys.argv) != 3 or sys.argv[2] not in ('--recover-networkmanager', '--recover-host', '--restart-host'):
+            raise SystemExit('Terminal recovery requires a single recovery command. Update the Monitorize client.')
         helper = '/usr/libexec/monitorize/monitorize-system-setup'
         os.execv(helper, [helper, *sys.argv[1:]])
 elif sys.argv[1:] in (['setup-status'], ['setup-status-compositor'], ['setup-enrollment']):

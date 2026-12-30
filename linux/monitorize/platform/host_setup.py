@@ -61,7 +61,9 @@ def _run_installed(helper, arguments, *, request_id=None, terminal=False):
         return _failure('Install the Monitorize host helper and Polkit policy with terminal setup support.')
     # pkexec registers a textual agent on the controlling TTY when the SSH
     # session has no agent. Helper output remains a separate JSON receipt.
-    if terminal:
+    # Keep argv[1] visible to the operation-specific Polkit policy. The
+    # terminal entry is reserved for the three standalone recovery commands.
+    if terminal and arguments[:1] not in (['--remote-login'], ['--kms-binary']):
         command = [str(_PKEXEC), str(_TERMINAL_ENTRY), '--terminal', *arguments]
     else:
         command = [str(_PKEXEC), str(helper), *arguments]

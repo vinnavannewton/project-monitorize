@@ -402,9 +402,14 @@ def main():
     parser.add_argument('--kms-device', type=int)
     parser.add_argument('--kms-inode', type=int)
     args = parser.parse_args()
-    if args.terminal and not (args.remote_login or args.kms_binary
-                              or args.recover_networkmanager or args.recover_host or args.restart_host):
-        parser.error('Select a supported administrator action for terminal authorization.')
+    if args.terminal and not (args.recover_networkmanager or args.recover_host or args.restart_host):
+        parser.error('Terminal recovery requires a recovery operation.')
+    # The installed policy selects the action by the literal first argument.
+    # Do not let argparse abbreviations or reordering select a broader action.
+    if args.kms_binary is not None and sys.argv[1:2] != ['--kms-binary']:
+        parser.error('KMS repair requires --kms-binary as the first argument.')
+    if args.remote_login is not None and sys.argv[1:2] != ['--remote-login']:
+        parser.error('Remote Login requires --remote-login as the first argument.')
     if (args.firewall_zone or args.firewall_context or args.firewall_auto_zones) and not args.firewall:
         parser.error('Firewall network scope requires --firewall.')
     if args.firewall_auto_zones and (args.firewall_zone or args.firewall_context):
