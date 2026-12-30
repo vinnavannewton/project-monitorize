@@ -408,9 +408,11 @@ with tempfile.TemporaryDirectory() as d:
             backend.isStreamingChanged.emit(True)
             settle()
             rows = {obj.property('title'): obj for obj in page.findChildren(QObject)
-                    if obj.property('title') in ('Passwordless Display Creation', 'Remove virtual display', 'Clear restore tokens')}
+                    if obj.property('title') in ('Remove virtual display', 'Clear restore tokens')}
             assert set(rows) == {'Remove virtual display', 'Clear restore tokens'}
             assert all(row.property('actionEnabled') for row in rows.values())
+            assert page.findChild(QObject, 'vkmsAuthorizationSection') is not None
+            assert page.findChild(QObject, 'vkmsAuthToggleButton') is not None
             backend.streaming.streaming = False
             backend.isStreamingChanged.emit(False)
             settle()

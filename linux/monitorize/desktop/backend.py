@@ -330,6 +330,7 @@ class MonitorizeBackend(QObject):
     vkmsManagementChanged = pyqtSignal()
     vkmsMaintenanceRecoveryRequested = pyqtSignal('QVariantMap')
     vkmsAuthorizationReady = pyqtSignal("QVariantMap")
+    vkmsAuthorizationChanged = pyqtSignal("QVariantMap")
     _vkmsAuthorizationWorkerFinished = pyqtSignal("QVariantMap")
     remoteLoginChanged = pyqtSignal()
     remoteLoginSetupChanged = pyqtSignal()
@@ -359,6 +360,7 @@ class MonitorizeBackend(QObject):
         self._virtual_display_cleanup_process = None
         self._system_setup_process = None
         self._system_setup_request_id = None
+        self._system_setup_is_vkms_auth = False
         self._system_setup_timed_out = False
         self._system_setup_cancelled = False
         self._background_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="monitorize-ui")
@@ -1692,6 +1694,7 @@ class MonitorizeBackend(QObject):
         process = QProcess(self)
         self._system_setup_timed_out = False
         self._system_setup_cancelled = False
+        self._system_setup_is_vkms_auth = False
         self._system_setup_process = process
         self.systemSetupRunningChanged.emit(True)
         process.finished.connect(lambda code, status, p=process: self._finish_system_setup(code, status) if self._system_setup_process is p else None)
@@ -1760,10 +1763,12 @@ class MonitorizeBackend(QObject):
         from monitorize.platform.system_setup import vkms_authorization_command
         command, error = vkms_authorization_command(enabled)
         if error:
-            self.systemSetupFinished.emit(error)
+            self.vkmsAuthorizationChanged.emit(error)
             return
         process = QProcess(self)
         self._system_setup_timed_out = self._system_setup_cancelled = False
+        self._system_setup_request_id = None
+        self._system_setup_is_vkms_auth = True
         self._system_setup_process = process
         self.systemSetupRunningChanged.emit(True)
         process.finished.connect(lambda code, status, p=process: self._finish_system_setup(code, status) if self._system_setup_process is p else None)
@@ -1777,6 +1782,8 @@ class MonitorizeBackend(QObject):
         process = self._system_setup_process
         if process is None:
             return
+        is_vkms_auth = getattr(self, '_system_setup_is_vkms_auth', False)
+        self._system_setup_is_vkms_auth = False
         self._system_setup_process = None
         self._system_setup_timeout.stop()
         process.deleteLater()
@@ -1785,6 +1792,10 @@ class MonitorizeBackend(QObject):
             clear_setup_request(self._system_setup_request_id)
         self._system_setup_request_id = None
         self.systemSetupRunningChanged.emit(False)
+        if is_vkms_auth:
+            self.vkmsAuthorizationChanged.emit(result)
+            self.refreshVkmsAuthorization()
+            return
         was_pending = self.systemSetupPending
         updated = bool(get_system_setup_status()["available"])
         if updated != self._system_setup_available:

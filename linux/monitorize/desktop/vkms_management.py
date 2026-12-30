@@ -79,6 +79,8 @@ class VkmsManagement(QObject):
             return False
         if self.health.get('installed') is not True:
             return False
+        if self.health.get('package_managed') is True:
+            return False
         self.clear_notice()
         self.completion_message = ''
         self.completed_operation = ''

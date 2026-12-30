@@ -56,6 +56,43 @@ OFFICIAL_REMOTES = {
     'ssh://git@github.com/vinnavannewton/monitorize-vkms.git',
 }
 STATES = {'not_installed', 'working', 'needs_attention', 'restart_required', 'could_not_verify'}
+_PACKAGE_MANAGED_NOTICE = (
+    "Managed by your system package manager. Use your distribution's package manager "
+    "(such as dnf, apt, pacman, or zypper) to update or reinstall Monitorize VKMS."
+)
+
+
+def _is_package_owned(target_path, env=None):
+    if not target_path or not os.path.exists(target_path):
+        return False
+    search_path = (env or {}).get('PATH') or '/usr/sbin:/usr/bin:/sbin:/bin'
+    for tool, args in (
+        ('rpm', ['rpm', '-qf', '--', str(target_path)]),
+        ('dpkg-query', ['dpkg-query', '-S', '--', str(target_path)]),
+        ('pacman', ['pacman', '-Qo', '--', str(target_path)]),
+    ):
+        resolved = shutil.which(tool, path=search_path)
+        if not resolved:
+            continue
+        try:
+            res = subprocess.run(
+                [resolved, *args[1:]],
+                capture_output=True, text=True, check=False, timeout=3, env=env,
+            )
+            if res.returncode == 0:
+                return True
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return False
+
+
+def _detect_install_method(executable=None, env=None):
+    if SOURCE_RECORD.is_file():
+        return 'source'
+    target = executable or (str(VERSION) if VERSION.is_file() else '')
+    if _is_package_owned(target, env=env):
+        return 'package'
+    return 'unknown'
 
 
 def _is_flatpak():
@@ -81,12 +118,24 @@ def _flatpak_host_verify():
             "env['PATH'] = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'\n"
             "exe = shutil.which('monitorize-vkms', path='/usr/local/bin:/usr/bin:/bin')\n"
             "version_path = Path('/usr/lib/monitorize-vkms/VERSION')\n"
+            "source_record = Path('/usr/lib/monitorize-vkms/source-checkout')\n"
             "reboot_path = Path('/var/lib/monitorize-vkms/reboot-required.json')\n"
             "host_act = Path('/usr/share/dbus-1/system-services/io.github.vinnavannewton.MonitorizeVkms1.service')\n"
             "installed = bool(exe or version_path.parent.exists() or Path('/sys/module/monitorize_vkms').exists())\n"
             "if not installed:\n"
             "    mod = subprocess.run(['modinfo', '-n', 'monitorize_vkms'], capture_output=True, text=True, check=False, timeout=3, env=env)\n"
             "    installed = mod.returncode == 0\n"
+            "source_managed = source_record.is_file()\n"
+            "package_managed = False\n"
+            "if installed and not source_managed:\n"
+            "    target = exe or (str(version_path) if version_path.is_file() else '')\n"
+            "    if target:\n"
+            "        for tool, args in (('rpm', ['rpm', '-qf', '--', target]), ('dpkg-query', ['dpkg-query', '-S', '--', target]), ('pacman', ['pacman', '-Qo', '--', target])):\n"
+            "            if shutil.which(tool, path=env['PATH']):\n"
+            "                res = subprocess.run(args, capture_output=True, text=True, check=False, timeout=3, env=env)\n"
+            "                if res.returncode == 0:\n"
+            "                    package_managed = True\n"
+            "                    break\n"
             "version = version_path.read_text().strip() if version_path.is_file() else ''\n"
             "reboot = reboot_path.read_text() if reboot_path.is_file() else ''\n"
             "kver = os.uname().release\n"
@@ -96,7 +145,7 @@ def _flatpak_host_verify():
             "mk_ok = (bdir / 'Makefile').is_file()\n"
             "gen_ok = (bdir / 'include/generated/utsrelease.h').is_file() or (bdir / 'include/config/auto.conf').is_file()\n"
             "os_rel = Path('/etc/os-release').read_text(encoding='utf-8', errors='replace') if Path('/etc/os-release').is_file() else ''\n"
-            "print(json.dumps({'installed': installed, 'executable': exe or '', 'version': version, 'reboot': reboot, 'host_activation': host_act.is_file(), 'kernel': kver, 'makefile_present': mk_ok, 'headers_present': mk_ok and gen_ok, 'os_release': os_rel}))\n"
+            "print(json.dumps({'installed': installed, 'executable': exe or '', 'version': version, 'reboot': reboot, 'host_activation': host_act.is_file(), 'source_managed': source_managed, 'package_managed': package_managed, 'kernel': kver, 'makefile_present': mk_ok, 'headers_present': mk_ok and gen_ok, 'os_release': os_rel}))\n"
         )
         probe = subprocess.run(
             [*prefix, 'python3', '-I', '-c', probe_script],
@@ -178,6 +227,10 @@ def _flatpak_host_verify():
         value['secure_boot_notice'] = _secure_boot_notice(
             value, running_kernel=str(meta.get('kernel') or os.uname().release)
         )
+        package_managed = bool(meta.get('package_managed')) and not bool(meta.get('source_managed'))
+        value['package_managed'] = package_managed
+        value['install_method'] = 'source' if meta.get('source_managed') else ('package' if package_managed else 'unknown')
+        value['package_managed_notice'] = _PACKAGE_MANAGED_NOTICE if package_managed else ''
         return value
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         return dict(installed=installed, state='could_not_verify', message='Could not verify installation',
@@ -505,6 +558,11 @@ def verify():
             value['kernel_headers'] = header_info
         value['missing_headers_notice'] = _missing_headers_notice(value, header_info)
         value['secure_boot_notice'] = _secure_boot_notice(value)
+        install_method = _detect_install_method(executable, environment)
+        package_managed = install_method == 'package'
+        value['package_managed'] = package_managed
+        value['install_method'] = install_method
+        value['package_managed_notice'] = _PACKAGE_MANAGED_NOTICE if package_managed else ''
         return value
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         return dict(installed=installed, state='could_not_verify', message='Could not verify installation',
@@ -549,6 +607,9 @@ def source_checkout():
     try:
         info = SOURCE_RECORD.lstat()
     except FileNotFoundError:
+        exe = shutil.which('monitorize-vkms', path='/usr/local/bin:/usr/bin:/bin')
+        if _is_package_owned(exe or (str(VERSION) if VERSION.is_file() else '')):
+            raise ValueError(_PACKAGE_MANAGED_NOTICE) from None
         raise ValueError('VKMS has no recorded source checkout. Rerun its source installer to record the location.') from None
     if info.st_uid != 0 or info.st_mode & 0o022 or not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
         raise ValueError('The recorded VKMS source location is unsafe.')

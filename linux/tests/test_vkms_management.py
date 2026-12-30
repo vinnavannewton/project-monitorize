@@ -24,6 +24,29 @@ class VkmsManagementTests(unittest.TestCase):
         self.assertEqual(result['version'], '1.0')
         self.assertEqual(run.call_args.args[0], ['/usr/bin/monitorize-vkms', 'verify', '--json'])
 
+    def test_verify_detects_package_managed_vs_source_managed(self):
+        value = dict(schema_version=1, state='working', installed=True, checks=[])
+        with patch.object(m.shutil, 'which', return_value='/usr/bin/monitorize-vkms'), \
+             patch.object(m.subprocess, 'run', return_value=self.completed(value=value)), \
+             patch.object(m, 'VERSION', Mock(is_file=Mock(return_value=True), read_text=Mock(return_value='1.6\n'))), \
+             patch.object(m, 'REBOOT_RECORD', Mock(is_file=Mock(return_value=False))), \
+             patch.object(m, 'SOURCE_RECORD', Mock(is_file=Mock(return_value=False))), \
+             patch.object(m, '_is_package_owned', return_value=True):
+            result = m.verify()
+        self.assertTrue(result['package_managed'])
+        self.assertEqual(result['install_method'], 'package')
+        self.assertIn('package manager', result['package_managed_notice'])
+
+        with patch.object(m.shutil, 'which', return_value='/usr/bin/monitorize-vkms'), \
+             patch.object(m.subprocess, 'run', return_value=self.completed(value=value)), \
+             patch.object(m, 'VERSION', Mock(is_file=Mock(return_value=True), read_text=Mock(return_value='1.6\n'))), \
+             patch.object(m, 'REBOOT_RECORD', Mock(is_file=Mock(return_value=False))), \
+             patch.object(m, 'SOURCE_RECORD', Mock(is_file=Mock(return_value=True))):
+            result = m.verify()
+        self.assertFalse(result['package_managed'])
+        self.assertEqual(result['install_method'], 'source')
+        self.assertEqual(result['package_managed_notice'], '')
+
     def test_old_cli_uses_read_only_json_diagnostics(self):
         legacy = dict(success=True, all_passed=True, checks=[])
         pretty = subprocess.CompletedProcess([], 0, json.dumps(legacy, indent=2), '')

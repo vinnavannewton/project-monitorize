@@ -16,6 +16,8 @@ app=QApplication([])
 class Backend(QObject):
     changed=pyqtSignal()
     recoveryOperationFinished=pyqtSignal(object)
+    vkmsAuthorizationReady=pyqtSignal('QVariantMap')
+    vkmsAuthorizationChanged=pyqtSignal('QVariantMap')
     def __init__(self):
         super().__init__();self.status={};self.actions=[]
     @pyqtProperty('QVariantMap',notify=changed)
@@ -35,6 +37,10 @@ class Backend(QObject):
     def reinstallMonitorizeVkms(self):self.actions.append('reinstall')
     @pyqtSlot()
     def updateMonitorizeVkms(self):self.actions.append('update')
+    @pyqtSlot()
+    def refreshVkmsAuthorization(self):self.actions.append('refresh_auth')
+    @pyqtSlot(bool)
+    def setVkmsUnattended(self,enabled):self.actions.append(('set_auth',enabled))
     @pyqtSlot(str)
     def copySettingsMessage(self,text):pass
 def settle():
@@ -120,7 +126,38 @@ with tempfile.TemporaryDirectory() as directory:
     click(restart);settle();assert log.property('visible')
     click(details);settle();assert not log.property('visible')
     click(update);settle();assert log.property('visible')
-    assert backend.actions==['github','reinstall','update']
+    assert [a for a in backend.actions if a in ('github','reinstall','update')]==['github','reinstall','update']
+    # Package-managed VKMS hides source Update/Reinstall and shows guidance.
+    pkg_notice=card.findChild(QObject,'vkmsPackageManagedNotice')
+    assert pkg_notice is not None and not pkg_notice.property('visible')
+    backend.status={**backend.status,'package_managed':True,'package_managed_notice':'Managed by your system package manager.'}
+    backend.changed.emit();settle()
+    assert pkg_notice.property('visible')
+    assert not restart.property('visible') and not update.property('visible')
+    backend.status={**backend.status,'package_managed':False,'package_managed_notice':''}
+    backend.changed.emit();settle()
+    assert restart.property('visible') and update.property('visible')
+    # Passwordless Display Creation UI controls.
+    auth_toggle=card.findChild(QObject,'vkmsAuthToggleButton')
+    auth_reauth=card.findChild(QObject,'vkmsAuthReauthorizeButton')
+    auth_status=card.findChild(QObject,'vkmsAuthStatusText')
+    assert auth_toggle is not None and auth_reauth is not None and auth_status is not None
+    backend.vkmsAuthorizationReady.emit({'success':True,'unattended_enabled':False})
+    settle()
+    assert 'Disabled' in auth_status.property('text')
+    assert auth_toggle.property('text')=='Enable'
+    assert not auth_reauth.property('visible')
+    click(auth_toggle);settle()
+    assert ('set_auth',True) in backend.actions
+    backend.vkmsAuthorizationReady.emit({'success':True,'unattended_enabled':True})
+    settle()
+    assert 'Enabled' in auth_status.property('text')
+    assert auth_toggle.property('text')=='Disable'
+    assert auth_reauth.property('visible')
+    click(auth_reauth);settle()
+    assert backend.actions[-1]==('set_auth',True)
+    click(auth_toggle);settle()
+    assert backend.actions[-1]==('set_auth',False)
     backend.status={**backend.status,'busy':True,'operation_message':'Installing VKMS…'}
     backend.changed.emit();settle()
     assert not restart.property('enabled') and not update.property('enabled')

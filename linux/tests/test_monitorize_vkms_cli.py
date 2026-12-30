@@ -175,6 +175,15 @@ class MonitorizeVkmsCliTest(unittest.TestCase):
                         client.create_display(1920, 1080, 60)
                     self.assertIn(expected_substr, str(ctx.exception))
 
+    def test_translate_error_message_preserves_unrelated_bootstrap_and_authorization_errors(self):
+        from monitorize.platform.monitorize_vkms_cli import _translate_error_message
+        msg1 = _translate_error_message("helper_error", "Failed to parse bootstrap JSON config")
+        self.assertIn("Failed to parse bootstrap JSON config", msg1)
+        self.assertNotIn("Reboot once", msg1)
+        msg2 = _translate_error_message("helper_error", "Enable Passwordless Display Creation authorization in Settings")
+        self.assertIn("Enable Passwordless Display Creation authorization in Settings", msg2)
+        self.assertNotIn("denied or cancelled", msg2)
+
     # ----------------------------------------------------------------------
     # TEST 5 — MALFORMED JSON
     # ----------------------------------------------------------------------

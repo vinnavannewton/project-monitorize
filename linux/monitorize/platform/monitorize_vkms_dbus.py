@@ -68,7 +68,14 @@ class MonitorizeVkmsClient:
             raise VkmsProtocolError("The host VKMS service returned an invalid response.")
         if not data["success"] and not partial:
             message = str(data.get("message") or "Host VKMS operation failed.")
+            error_kind = str(
+                data.get("error_kind")
+                or data.get("error_type")
+                or data.get("error_code")
+                or "unknown_error"
+            )
             raise VkmsCommandError(authentication_error_message(message) or message,
+                                   error_kind,
                                    raw_response=data)
         return data
 

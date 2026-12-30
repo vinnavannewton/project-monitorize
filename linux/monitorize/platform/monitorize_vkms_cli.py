@@ -90,7 +90,7 @@ def _translate_error_message(error_type: str, raw_message: str) -> str:
     if authentication_error:
         return authentication_error
 
-    if code == "TOPOLOGY_NOT_READY" or "topology" in lower_msg or "bootstrap" in lower_msg:
+    if code == "TOPOLOGY_NOT_READY" or "topology not ready" in lower_msg or "topology is not ready" in lower_msg or "not bootstrapped" in lower_msg:
         return "Monitorize VKMS is installed but not ready. Reboot once after installation."
     if lower_type == "compositor_error":
         return f"Could not activate virtual display in desktop layout: {raw_message}"
@@ -100,7 +100,7 @@ def _translate_error_message(error_type: str, raw_message: str) -> str:
         return "VKMS Experimental cannot activate a display on this compositor yet."
     if code == "DRM_MODE_READY" or "drm_mode_ready" in lower_msg or "drm mode" in lower_msg:
         return f"VKMS virtual display was created but DRM mode did not become ready: {raw_message}"
-    if lower_type in ("polkit_denied", "authorization_denied") or "authorization" in lower_msg or "polkit" in lower_msg:
+    if lower_type in ("polkit_denied", "authorization_denied") or "authorization denied" in lower_msg or "not authorized" in lower_msg or "polkit denied" in lower_msg:
         return "Administrator authorization was denied or cancelled."
     if lower_type in ("invalid_mode", "mode_error") or code == "INVALID_MODE":
         return f"Invalid virtual display resolution or refresh rate: {raw_message}"

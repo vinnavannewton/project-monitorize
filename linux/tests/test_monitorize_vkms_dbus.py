@@ -161,3 +161,14 @@ class VkmsDbusTest(unittest.TestCase):
             client=MonitorizeVkmsClient()
             client._interface();client._interface()
         system_bus.assert_called_once_with(private=True)
+
+    def test_json_failure_propagates_error_kind(self):
+        self.service.CreateDisplay.return_value = json.dumps({
+            "success": False,
+            "error_kind": "slot_conflict",
+            "message": "Display slot already in use",
+        })
+        with self.assertRaises(VkmsCommandError) as caught:
+            self.client.create_display(1920, 1080, 60, display="mon2")
+        self.assertEqual(caught.exception.error_type, "slot_conflict")
+        self.assertEqual(str(caught.exception), "Display slot already in use")
