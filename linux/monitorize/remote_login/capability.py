@@ -25,15 +25,37 @@ def matching_engines(source,installed=ENGINE):
     except OSError:return False
 
 
+def source_engine_bundle(repository, *, bundle=None):
+    """Use the same local binary and web assets for drift checks and repair."""
+    if bundle is None:
+        from monitorize.platform.sunshine_service import _sunshine_bundles, get_sunshine_candidates
+        assets_by_engine = dict(_sunshine_bundles())
+        candidates = ((item[0], assets_by_engine.get(item[0])) for item in get_sunshine_candidates())
+    else:
+        candidates = (bundle,)
+    checkout = Path(repository).resolve()
+    for engine, resources in candidates:
+        if not resources:
+            continue
+        try:
+            binary = Path(engine).resolve(strict=True)
+            assets = Path(resources).resolve(strict=True)
+        except (OSError, RuntimeError):
+            continue
+        if (binary.is_relative_to(checkout) and assets.is_relative_to(checkout)
+                and binary.is_file() and assets.is_dir()):
+            return binary, assets
+    return None
+
+
 def source_engine_update_error(*,repository=None,installed=ENGINE):
     """Only a source checkout with its own installed engine needs synchronization."""
     repository=Path(repository) if repository is not None else Path(__file__).resolve().parents[3]
     if not (repository/'linux/scripts/install.sh').is_file():return ''
-    from monitorize.platform.sunshine_service import get_sunshine_candidates
-    candidates=get_sunshine_candidates()
-    if not candidates:return ''
-    source=Path(candidates[0][0])
-    if not source.is_relative_to(repository):return ''
+    selected = source_engine_bundle(repository)
+    if selected is None:
+        return ''
+    source, _ = selected
     if matching_engines(source,installed):return ''
     return ('The source desktop engine ('+str(source)+') and installed remote-login engine differ. '
             'For source-managed service files, open Settings and choose Repair remote login to install matching files with administrator authorization. '

@@ -77,18 +77,12 @@ def repair_remote_login(*, repository=None, terminal=False, bundle=None, enable_
     )
     try:
         with tempfile.TemporaryDirectory(prefix='monitorize-service-stage-') as temporary:
-            if bundle is None:
-                from .sunshine_service import _sunshine_bundles, get_sunshine_candidates
-                candidates = get_sunshine_candidates()
-                if not candidates:
-                    raise ValueError('Build the Monitorize Sunshine engine before repairing source service files.')
-                binary = Path(candidates[0][0])
-                assets = dict(_sunshine_bundles()).get(str(binary))
-            else:
-                binary, assets = bundle
-            if not binary.is_relative_to(repository) or not assets:
-                raise ValueError('Select the engine from this Monitorize source installation before repairing services.')
-            from monitorize.remote_login.capability import engine_launch_error
+            from monitorize.remote_login.capability import engine_launch_error, source_engine_bundle
+            selected = source_engine_bundle(repository, bundle=bundle)
+            if not selected:
+                raise ValueError('Build the Monitorize Sunshine engine and its assets in this source installation '
+                                 'before repairing services. External engines cannot be used for service repair.')
+            binary, assets = selected
             if error := engine_launch_error(binary):
                 raise ValueError(error)
             spec = importlib.util.spec_from_file_location('monitorize_stage', repository / 'scripts/stage-remote-login.py')

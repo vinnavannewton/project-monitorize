@@ -264,16 +264,39 @@ class RepairTests(unittest.TestCase):
             self.assertEqual(command[:4], ['/usr/bin/pkexec', '--disable-internal-agent', '/usr/bin/python3', '-I'])
             self.assertEqual(command[command.index('--kind') + 1], 'source')
             return subprocess.CompletedProcess(command, 0, json.dumps({'success': True, 'message': 'Repaired'}), '')
+        external = self.root / 'external-sunshine'
+        external.write_bytes(b'outside checkout')
+        installer = repository / 'linux/scripts/install.sh'
+        installer.parent.mkdir(parents=True)
+        installer.touch()
         with patch.object(client, 'HELPER', absent), \
              patch.object(client, 'repair_options', return_value={'repair_kind': 'source'}), \
              patch.object(client.shutil, 'which', return_value='/usr/bin/pkexec'), \
-             patch('monitorize.platform.sunshine_service.get_sunshine_candidates', return_value=[[str(binary)]]), \
-             patch('monitorize.platform.sunshine_service._sunshine_bundles', return_value=[(str(binary), str(assets))]), \
+             patch('monitorize.platform.sunshine_service.get_sunshine_candidates', return_value=[[str(external)], [str(binary)]]), \
+             patch('monitorize.platform.sunshine_service._sunshine_bundles', return_value=[(str(external), str(assets)), (str(binary), str(assets))]), \
              patch('monitorize.remote_login.capability.engine_launch_error', return_value=''), \
              patch.object(client.subprocess, 'run', side_effect=launch):
+            from monitorize.remote_login.capability import source_engine_update_error
+            warning = source_engine_update_error(repository=repository, installed=external)
+            self.assertIn(str(binary), warning)
             result = client.repair_remote_login(repository=repository)
         self.assertTrue(result['success'])
         self.assertFalse(seen[0].exists())
+
+    def test_source_repair_preserves_external_bundle_and_rejects_escaping_symlinks(self):
+        repository = self.root / 'checkout'
+        repository.mkdir()
+        outside = self.root / 'outside'
+        outside.write_bytes(b'outside')
+        (repository / 'sunshine').symlink_to(outside)
+        with patch.object(client, 'repair_options', return_value={'repair_kind': 'source'}), \
+             patch.object(client.shutil, 'which', return_value='/usr/bin/pkexec'), \
+             patch.object(client, 'run_authorized') as execute:
+            result = client.repair_remote_login(repository=repository, bundle=(repository / 'sunshine', repository))
+            self.assertFalse(result['success'])
+            self.assertIn('External engines', result['message'])
+            execute.assert_not_called()
+            self.assertEqual(outside.read_bytes(), b'outside')
 
     def test_failed_preparation_cancels_only_its_own_new_receipt(self):
         with patch.object(self.helper.Path, 'exists', side_effect=[False, True]), \
