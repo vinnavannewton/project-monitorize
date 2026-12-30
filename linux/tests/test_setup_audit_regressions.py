@@ -23,10 +23,49 @@ class AuditRegressions(unittest.TestCase):
     def test_unmanaged_legacy_rules_are_not_mistaken_for_no_firewall(self):
         function = self.helper()['enable_firewall']; glob = function.__globals__
         for code, output in ((0, '*filter\n:INPUT DROP [0:0]\nCOMMIT\n'), (1, '')):
+            evidence = {}
             with patch.dict(glob, command_path=lambda *paths:paths[0] if paths[0].endswith('/iptables-legacy-save') else None), \
                  patch.object(glob['subprocess'], 'run', return_value=subprocess.CompletedProcess([],code,output,'')):
-                with self.assertRaisesRegex(RuntimeError, 'unmanaged iptables'):
-                    function()
+                message = function(evidence=evidence)
+            self.assertNotIn('No active supported firewall detected', message)
+            self.assertIn('Connection verification needs a Moonlight test', message)
+            self.assertIn('unmanaged iptables', message)
+            self.assertFalse(evidence['connectivity_verified'])
+            self.assertIn('unmanaged iptables', evidence['policy_diagnostic'])
+
+    def test_empty_default_accept_iptables_is_not_flagged_as_unmanaged(self):
+        function = self.helper()['enable_firewall']; glob = function.__globals__
+        default_accept = '*filter\n:INPUT ACCEPT [0:0]\n:FORWARD ACCEPT [0:0]\n:OUTPUT ACCEPT [0:0]\nCOMMIT\n'
+        evidence = {}
+        with patch.dict(glob, command_path=lambda *paths:paths[0] if paths[0].endswith('/iptables-save') else None), \
+             patch.object(glob['subprocess'], 'run', return_value=subprocess.CompletedProcess([], 0, default_accept, '')):
+            message = function(evidence=evidence)
+        self.assertIn('No active supported firewall detected', message)
+        self.assertNotIn('policy_diagnostic', evidence)
+
+    def test_unmanaged_nftables_ruleset_reports_diagnostic_without_blocking_setup(self):
+        function = self.helper()['enable_firewall']; glob = function.__globals__
+        evidence = {}
+        with patch.dict(glob, command_path=lambda *paths:paths[0] if paths[0].endswith('/nft') else None), \
+             patch.object(glob['subprocess'], 'run', return_value=subprocess.CompletedProcess([], 0, 'table inet tailscale {\n}\n', '')):
+            message = function(evidence=evidence)
+        self.assertIn('Connection verification needs a Moonlight test', message)
+        self.assertIn('unmanaged nftables ruleset', message)
+        self.assertFalse(evidence['connectivity_verified'])
+        self.assertIn('unmanaged nftables ruleset', evidence['policy_diagnostic'])
+
+    def test_flatpak_unmanaged_tailscale_iptables_reports_diagnostic_without_blocking(self):
+        flatpak_helper = runpy.run_path(str(ROOT / 'packaging/flatpak/monitorize-flatpak-host-setup'))
+        function = flatpak_helper['enable_firewall']; glob = function.__globals__
+        ts_rules = '*filter\n:INPUT ACCEPT [0:0]\n:ts-input - [0:0]\n-A INPUT -j ts-input\nCOMMIT\n'
+        evidence = {}
+        with patch.dict(glob, command_path=lambda *paths:paths[0] if paths[0].endswith('/iptables-save') else None), \
+             patch.object(glob['subprocess'], 'run', return_value=subprocess.CompletedProcess([], 0, ts_rules, '')):
+            message = function(ROOT / 'linux/monitorize/platform', evidence=evidence)
+        self.assertIn('Connection verification needs a Moonlight test', message)
+        self.assertIn('unmanaged iptables', message)
+        self.assertFalse(evidence['connectivity_verified'])
+        self.assertIn('unmanaged iptables', evidence['policy_diagnostic'])
 
     def test_failed_input_does_not_skip_firewall(self):
         function = self.helper()['main']; glob = function.__globals__

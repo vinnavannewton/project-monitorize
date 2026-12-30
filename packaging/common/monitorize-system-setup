@@ -324,19 +324,38 @@ def enable_firewall(zones=None, fingerprint=None, evidence=None, auto_zones=Fals
         diagnose(lambda: firewall_policy_module().verify_firewalld(firewall_cmd, selected, command_path, run,
             scope_module.PORTS))
     if not messages:
+        unmanaged = []
+        policy_module = firewall_policy_module()
         for name in ('iptables-save', 'ip6tables-save', 'iptables-legacy-save', 'ip6tables-legacy-save'):
-            if name.startswith('ip6') and not firewall_policy_module().ipv6_enabled():
+            if name.startswith('ip6') and not policy_module.ipv6_enabled():
                 continue
             reader = command_path('/usr/sbin/' + name, '/usr/bin/' + name)
             if reader:
                 result = command_result([reader])
-                if result.returncode or firewall_policy_module().parse_save(result.stdout):
-                    raise RuntimeError('Firewall access is unverified: unmanaged iptables rules exist or could not be inspected. Existing policy was preserved.')
-        nft = command_path('/usr/sbin/nft', '/usr/bin/nft')
-        if nft:
-            result = command_result([nft, 'list', 'ruleset'])
-            if result.returncode or result.stdout.strip():
-                raise RuntimeError('Firewall access is unverified: an unmanaged ruleset exists or could not be inspected. Configure Monitorize ports in your firewall manager.')
+                has_rules = bool(result.returncode)
+                if not has_rules:
+                    try:
+                        has_rules = policy_module.has_non_default_rules(policy_module.parse_save(result.stdout))
+                    except ValueError:
+                        has_rules = True
+                if has_rules:
+                    unmanaged.append('unmanaged iptables rules exist or could not be inspected.')
+                    break
+        if not unmanaged:
+            nft = command_path('/usr/sbin/nft', '/usr/bin/nft')
+            if nft:
+                result = command_result([nft, 'list', 'ruleset'])
+                if result.returncode or result.stdout.strip():
+                    unmanaged.append('an unmanaged nftables ruleset exists or could not be inspected.')
+        if unmanaged:
+            detail = unmanaged[0]
+            if evidence is not None:
+                evidence['policy_diagnostic'] = detail
+                evidence['connectivity_verified'] = False
+            return (
+                'No active firewalld or UFW detected. Existing policy was preserved. '
+                'Connection verification needs a Moonlight test. Additional firewall policy: ' + detail
+            )
         return 'No active supported firewall detected. No rules changed; external or custom firewall access remains unverified.'
     return ' '.join(messages)
 

@@ -37,6 +37,18 @@ def parse_save(text):
     return tables
 
 
+def has_non_default_rules(tables):
+    """Return True when any table has explicit rules or a non-ACCEPT policy."""
+    for chains in tables.values():
+        for chain in chains.values():
+            if chain.get('rules'):
+                return True
+            policy = chain.get('policy', '-')
+            if policy not in ('ACCEPT', '-'):
+                return True
+    return False
+
+
 def port_matches(spec, value):
     if value is None:
         return None
