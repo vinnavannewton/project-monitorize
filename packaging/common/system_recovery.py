@@ -118,14 +118,45 @@ def restore_asset(name):
     return True
 
 
+def _nm_uses_iwd(root=Path('/')):
+    """Return True when NetworkManager is explicitly configured with wifi.backend=iwd."""
+    candidates = [root / 'etc/NetworkManager/NetworkManager.conf']
+    for conf_dir in (root / 'etc/NetworkManager/conf.d', root / 'usr/lib/NetworkManager/conf.d'):
+        if conf_dir.is_dir():
+            candidates.extend(sorted(conf_dir.glob('*.conf')))
+    for path in candidates:
+        try:
+            if not path.is_file() or path.is_symlink():
+                continue
+            in_device = False
+            for raw in path.read_text(encoding='utf-8', errors='replace').splitlines():
+                line = raw.strip()
+                if not line or line.startswith('#') or line.startswith(';'):
+                    continue
+                if line.startswith('[') and line.endswith(']'):
+                    in_device = line[1:-1].strip().lower() == 'device'
+                    continue
+                if in_device and '=' in line:
+                    key, val = line.split('=', 1)
+                    if key.strip().lower() == 'wifi.backend' and val.strip().lower() == 'iwd':
+                        return True
+        except OSError:
+            continue
+    return False
+
+
 def start_networkmanager(run):
     """Start an intended installed manager, never replace active alternative networking."""
-    for unit in ('connman.service','iwd.service','wicd.service','systemd-networkd.service'):
+    conflicting = ['connman.service', 'wicd.service', 'systemd-networkd.service']
+    if not _nm_uses_iwd():
+        conflicting.append('iwd.service')
+    for unit in conflicting:
         result=subprocess.run(['/usr/bin/systemctl','is-active','--quiet',unit],capture_output=True,timeout=5)
         if result.returncode==0:raise ValueError('Another network service is active. Network configuration was preserved.')
     load=run(['/usr/bin/systemctl','show','NetworkManager.service','--property=LoadState','--value']).strip()
     if load!='loaded':raise ValueError('NetworkManager is not installed. Install the intended network manager first.')
-    enabled=run(['/usr/bin/systemctl','is-enabled','NetworkManager.service']).strip()
+    enabled_proc=subprocess.run(['/usr/bin/systemctl','is-enabled','NetworkManager.service'],capture_output=True,text=True,timeout=5,check=False)
+    enabled=enabled_proc.stdout.strip()
     if enabled not in ('enabled','enabled-runtime','static','indirect'):
         raise ValueError('NetworkManager is not the configured network manager. Its enablement was preserved.')
     run(['/usr/bin/systemctl','start','NetworkManager.service'])

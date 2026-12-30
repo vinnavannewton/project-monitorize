@@ -461,10 +461,41 @@ def recover_setup(action):
     return _run_installed(system_setup.HELPER, [options[action]], terminal=True)
 
 
+def _has_controlling_tty():
+    try:
+        with open('/dev/tty', 'r+b', buffering=0):
+            return True
+    except OSError:
+        return False
+
+
 @contextmanager
-def _terminal_agent():
+def _terminal_agent(*, flatpak=False):
     """Register an agent only for this CLI's direct NetworkManager request."""
     with open('/dev/tty', 'r+b', buffering=0) as terminal:
+        if flatpak:
+            spawn = shutil.which('flatpak-spawn')
+            if not spawn:
+                yield
+                return
+            process = None
+            try:
+                process = subprocess.Popen(
+                    [spawn, '--host', '--directory=/', '/usr/bin/pkttyagent', '--fallback'],
+                    stdin=terminal, stdout=terminal, stderr=terminal,
+                )
+                yield
+            except OSError:
+                yield
+            finally:
+                if process is not None and process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+            return
         read_fd, write_fd = os.pipe()
         process = None
         try:
@@ -506,16 +537,21 @@ def apply_boot_wifi(uuid, version, password):
     blocked = _host_only(flatpak_allowed=True)
     if blocked:
         return blocked
+    in_flatpak = system_setup._is_flatpak()
+    has_tty = _has_controlling_tty()
     try:
-        if system_setup._is_flatpak():
-            result = WifiOperations().configure(uuid, version, password)
-        else:
-            with _terminal_agent():
+        if has_tty:
+            with _terminal_agent(flatpak=in_flatpak):
                 result = WifiOperations().configure(uuid, version, password)
+        else:
+            result = WifiOperations().configure(uuid, version, password)
     except KeyboardInterrupt:
         return _failure('Wi-Fi setup was interrupted. Refresh profile status before retrying.', outcome_unknown=True)
     except (OSError, RuntimeError):
         return _failure('Terminal authentication is unavailable. Install Polkit and connect with an SSH TTY (ssh -t).')
-    if result.get('code') == 'authorization' and not system_setup._is_flatpak():
-        result['message'] = 'NetworkManager authorization was denied or cancelled in the terminal.'
+    if result.get('code') == 'authorization':
+        if has_tty and not in_flatpak:
+            result['message'] = 'NetworkManager authorization was denied or cancelled in the terminal.'
+        elif not has_tty:
+            result['message'] = 'NetworkManager authorization failed. Run inside a desktop session with a Polkit agent or connect with an SSH TTY (ssh -t).'
     return result

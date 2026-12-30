@@ -192,6 +192,25 @@ class HostSetupTest(unittest.TestCase):
                          str(host_setup._TERMINAL_ENTRY))
         self.assertEqual(actions['remote-login-setup'].findtext('defaults/allow_any'), 'no')
 
+    def test_apply_boot_wifi_without_tty_still_runs_for_piped_password_stdin(self):
+        with patch.object(host_setup, '_host_only', return_value=None), \
+             patch.object(host_setup, '_has_controlling_tty', return_value=False), \
+             patch.object(system_setup, '_is_flatpak', return_value=False), \
+             patch('monitorize.platform.networkmanager_boot_wifi.WifiOperations.configure',
+                   return_value={'success': True, 'uuid': 'u1'}) as configure:
+            result = host_setup.apply_boot_wifi('u1', '2', 'pw')
+        self.assertTrue(result['success'])
+        configure.assert_called_once_with('u1', '2', 'pw')
+
+    def test_host_cli_boot_wifi_status_marks_nm_error_as_unsuccessful(self):
+        from types import SimpleNamespace
+        from monitorize import host_cli
+        args = SimpleNamespace(action='status', profile=None, password_stdin=False)
+        with patch('monitorize.platform.host_setup.boot_wifi_status',
+                   return_value={'profiles': [], 'status': {'code': 'unavailable', 'message': 'NM down'}}):
+            result = host_cli._boot_wifi(args)
+        self.assertFalse(result['success'])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -73,3 +73,32 @@ class RecoveryRequestTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'modified'):
                     sr.restore_asset('ufw.profile')
             self.assertEqual(target.read_bytes(), b'user-custom-edit')
+
+    def test_start_networkmanager_allows_iwd_backend_and_handles_disabled_nm(self):
+        import importlib.util, subprocess, tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        root = Path(__file__).resolve().parents[2]
+        spec = importlib.util.spec_from_file_location('sys_recovery_nm_test', root / 'packaging/common/system_recovery.py')
+        sr = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            conf_dir = Path(tmp) / 'etc/NetworkManager/conf.d'
+            conf_dir.mkdir(parents=True)
+            (conf_dir / 'wifi.conf').write_text('[device]\nwifi.backend=iwd\n')
+            self.assertTrue(sr._nm_uses_iwd(Path(tmp)))
+
+        # Disabled NetworkManager must raise ValueError cleanly (not CalledProcessError).
+        def fake_subproc(cmd, **_kwargs):
+            if 'is-active' in cmd:
+                return subprocess.CompletedProcess(cmd, 3, '', '')
+            if 'is-enabled' in cmd:
+                return subprocess.CompletedProcess(cmd, 1, 'disabled\n', '')
+            return subprocess.CompletedProcess(cmd, 0, '', '')
+
+        with patch.object(sr, '_nm_uses_iwd', return_value=True), \
+             patch.object(sr.subprocess, 'run', side_effect=fake_subproc):
+            with self.assertRaisesRegex(ValueError, 'not the configured network manager'):
+                sr.start_networkmanager(lambda cmd: 'loaded\n')

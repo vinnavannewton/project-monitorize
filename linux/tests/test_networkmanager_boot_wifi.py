@@ -102,3 +102,31 @@ class BootWifiClientTest(unittest.TestCase):
         self.assertNotIn('test-password',self.receipt.read_text())
         self.bus.data['connection']['autoconnect']=False
         self.assertFalse(restarted.discover()['profiles'][0]['setup_saved'])
+
+    def test_discover_tolerates_over_64_mixed_profiles_and_transient_objects(self):
+        class MixedTransport(FakeTransport):
+            def __init__(self):
+                super().__init__()
+                self.extra = [f'/org/freedesktop/NetworkManager/Settings/{i}' for i in range(2, 85)]
+            def properties(self, path, interface):
+                if path == '/org/freedesktop/NetworkManager':
+                    return {'Version': self.nmversion, 'ActiveConnections': ['/active-vanished', '/active'], 'WirelessEnabled': True}
+                if path == '/active-vanished':
+                    raise RuntimeError('org.freedesktop.DBus.Error.UnknownObject: vanished')
+                if path in self.extra:
+                    return {'VersionId': 0, 'Unsaved': True, 'Filename': ''}
+                return super().properties(path, interface)
+            def call(self, path, interface, method, args=(), signature='', **kwargs):
+                if method == 'ListConnections':
+                    return [[*self.extra, PATH]]
+                if method == 'GetSettings' and path in self.extra:
+                    if path.endswith('/2'):
+                        raise RuntimeError('org.freedesktop.DBus.Error.UnknownObject: gone')
+                    return [{'connection': {'type': 'bridge', 'uuid': 'bridge-' + path.rsplit('/', 1)[-1]}}]
+                return super().call(path, interface, method, args, signature, **kwargs)
+
+        ops = WifiOperations(MixedTransport, receipt_path=self.receipt)
+        result = ops.discover()
+        self.assertEqual(result['status']['code'], 'selection_required')
+        self.assertEqual(len(result['profiles']), 1)
+        self.assertEqual(result['profiles'][0]['uuid'], UUID)

@@ -119,8 +119,13 @@ class WifiOperations:
 
     def _paths(self,bus):
         paths=bus.call(ROOT+'/Settings',SERVICE+'.Settings','ListConnections')[0]
-        if len(paths)>64:raise NmProblem('unsupported')
+        if len(paths)>1024:raise NmProblem('unsupported')
         return [str(path) for path in paths]
+
+    @staticmethod
+    def _is_transient_object_error(error):
+        text=str(error)
+        return any(token in text for token in ('UnknownObject','UnknownMethod','NotFound','does not exist'))
 
     def _read(self,bus,path):
         before=bus.properties(path,CONNECTION)
@@ -139,17 +144,31 @@ class WifiOperations:
             manager=self._manager(bus)
             active=set();ethernet=False
             for active_path in manager.get('ActiveConnections',[]):
-                values=bus.properties(str(active_path),SERVICE+'.Connection.Active')
+                try:
+                    values=bus.properties(str(active_path),SERVICE+'.Connection.Active')
+                except Exception as exc:
+                    if self._is_transient_object_error(exc):continue
+                    raise
                 if values.get('Type')=='802-11-wireless':active.add(str(values.get('Connection','')))
                 if values.get('Type')=='802-3-ethernet':ethernet=True
             profiles=[];receipts=self._receipts()
             for path in self._paths(bus):
-                settings,version,persistent=self._read(bus,path)
-                if settings.get('connection',{}).get('type')!='802-11-wireless':continue
+                try:
+                    raw_settings=bus.call(path,CONNECTION,'GetSettings')[0]
+                except Exception as exc:
+                    if self._is_transient_object_error(exc):continue
+                    raise
+                if raw_settings.get('connection',{}).get('type')!='802-11-wireless':continue
+                try:
+                    settings,version,persistent=self._read(bus,path)
+                except Exception as exc:
+                    if self._is_transient_object_error(exc):continue
+                    raise
                 description=describe_profile(settings,active=path in active,version=version,persistent=persistent)
                 description['setup_saved']=bool(description['configuration']=='configuration_matches' and persistent
                     and receipts.get(description['uuid'])==settings_fingerprint(settings))
                 profiles.append(description)
+                if len(profiles)>=64:break
             profiles.sort(key=lambda p:(not p['active'],p['name'],p['uuid']))
             message=('Ethernet is connected; Wi-Fi setup is optional.' if ethernet else
                      'Select the connected Wi-Fi.')
@@ -171,10 +190,15 @@ class WifiOperations:
             bus=self.factory();self._manager(bus)
             chosen=None
             for path in self._paths(bus):
+                try:
+                    raw_settings=bus.call(path,CONNECTION,'GetSettings')[0]
+                except Exception as exc:
+                    if self._is_transient_object_error(exc):continue
+                    raise
+                if str(raw_settings.get('connection',{}).get('uuid',''))!=uuid:continue
                 settings,version,persistent=self._read(bus,path)
-                if str(settings.get('connection',{}).get('uuid',''))==uuid:
-                    chosen=(path,settings,version,persistent)
-                    break
+                chosen=(path,settings,version,persistent)
+                break
             if chosen is None:raise NmProblem('profile_changed')
             path,settings,version,persistent=chosen
             if version!=int(expected_version):raise NmProblem('profile_changed')

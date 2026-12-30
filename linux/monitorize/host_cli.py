@@ -299,7 +299,12 @@ def _boot_wifi(args):
     if args.action == 'status' and (args.profile or args.password_stdin):
         raise ValueError('Profile and password options require boot-wifi configure.')
     status = boot_wifi_status()
-    if args.action == 'status' or status.get('success') is False:
+    if status.get('success') is False:
+        return status
+    if args.action == 'status':
+        code = (status.get('status') or {}).get('code', '')
+        if code not in ('selection_required', 'no_wifi'):
+            return {**status, 'success': False}
         return status
     if not args.profile:
         raise ValueError('Select a profile with --profile UUID. Use monitorize boot-wifi status to list profiles.')
