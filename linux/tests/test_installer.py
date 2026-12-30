@@ -240,7 +240,7 @@ printf '%s\n' "${CONFIG_HOME}" "${DESKTOP_DIR}" "${ICON_DIR}"
     def test_native_network_and_capture_tools_are_runtime_dependencies(self):
         packaging = Path(__file__).resolve().parents[2] / "packaging"
         rpm = (packaging / "rpm/monitorize.spec").read_text()
-        for dependency in ("iptables", "libcap", "pipewire"):
+        for dependency in ("iptables", "/usr/sbin/setcap", "pipewire"):
             self.assertIn(f"Requires:       {dependency}\n", rpm)
         controls = list((packaging / "deb").glob("*/debian/control"))
         self.assertTrue(controls)

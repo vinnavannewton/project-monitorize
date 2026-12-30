@@ -94,7 +94,7 @@ Requires:       /usr/sbin/usermod
 Requires:       /usr/sbin/groupadd
 Requires:       /usr/bin/getfacl
 Requires:       iptables
-Requires:       libcap
+Requires:       /usr/sbin/setcap
 Requires:       nftables
 Requires:       pipewire
 Requires:       wlr-randr
