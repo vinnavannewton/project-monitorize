@@ -1,3 +1,9 @@
+monitorize (0.43.2) noble; urgency=medium
+
+  * Release Monitorize 0.43.2.
+
+ -- Monitorize contributors <me@vinnavan.com>  Wed, 30 Dec 2026 21:05:08 +0530
+
 monitorize (0.43.1) noble; urgency=medium
 
   * Release Monitorize 0.43.1.
