@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-29T23:29:47Z",
-  "total": 1521,
-  "github_monitorize": 1376,
-  "github_vkms": 95,
+  "updated_at": "2026-12-30T06:07:14Z",
+  "total": 1531,
+  "github_monitorize": 1382,
+  "github_vkms": 99,
   "repo_total": 50,
   "repo_arch": 14,
   "repo_fedora": 10,
