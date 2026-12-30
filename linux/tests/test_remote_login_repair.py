@@ -261,7 +261,7 @@ class RepairTests(unittest.TestCase):
             seen.append(stage)
             self.assertEqual((stage / 'usr/libexec/monitorize/sunshine').read_bytes(), binary.read_bytes())
             self.assertTrue((stage / 'usr/libexec/monitorize/remote-login/repair.py').is_file())
-            self.assertEqual(command[:3], ['/usr/bin/pkexec', '/usr/bin/python3', '-I'])
+            self.assertEqual(command[:4], ['/usr/bin/pkexec', '--disable-internal-agent', '/usr/bin/python3', '-I'])
             self.assertEqual(command[command.index('--kind') + 1], 'source')
             return subprocess.CompletedProcess(command, 0, json.dumps({'success': True, 'message': 'Repaired'}), '')
         with patch.object(client, 'HELPER', absent), \

@@ -19,7 +19,7 @@ class VkmsAuthorizationSetupTest(unittest.TestCase):
                 for enabled, operation in ((True, 'enable'), (False, 'disable')):
                     command, error = system_setup.vkms_authorization_command(enabled)
                     self.assertIsNone(error)
-                    self.assertEqual(command, ['/usr/bin/pkexec', str(path), operation])
+                    self.assertEqual(command, ['/usr/bin/pkexec', '--disable-internal-agent', str(path), operation])
 
     def test_missing_host_never_offers_generic_privileged_command(self):
         with patch.object(system_setup.Path, 'is_file', return_value=False):

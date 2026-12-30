@@ -70,7 +70,11 @@ def repair_remote_login(*, repository=None, terminal=False, bundle=None, enable_
     # New installs use the dedicated installed policy. An older source install
     # bootstraps via the ordinary Polkit Python prompt, just as its explicit
     # manual installer did; no terminal/sudo commands or printed output parsing.
-    command = [pkexec, str(helper)] if helper == HELPER else [pkexec, '/usr/bin/python3', '-I', str(helper)]
+    command = (
+        [pkexec, '--disable-internal-agent', str(helper)]
+        if helper == HELPER
+        else [pkexec, '--disable-internal-agent', '/usr/bin/python3', '-I', str(helper)]
+    )
     try:
         with tempfile.TemporaryDirectory(prefix='monitorize-service-stage-') as temporary:
             if bundle is None:

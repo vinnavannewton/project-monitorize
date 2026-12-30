@@ -274,7 +274,7 @@ def check_system_account(uid, root=Path('/')):
         value = json.loads(settings.read_text())
         if value.get('uid') != uid:
             raise ValueError('System remote login belongs to another account; its configuration was preserved.')
-    for relative in ('var/lib/monitorize/remote-login', 'var/lib/monitorize/remote-login-setup'):
+    for relative in ('var/lib/monitorize/remote-login', 'var/lib/monitorize/remote-login-setup', 'var/lib/monitorize/setup'):
         directory = root / relative
         check_parents(directory)
         if directory.is_symlink():
@@ -283,10 +283,15 @@ def check_system_account(uid, root=Path('/')):
             for child in directory.iterdir():
                 identity = child.name.split('.', 1)[0]
                 if identity.isdecimal() and int(identity) != uid:
-                    raise ValueError('Saved remote-login data belongs to another account: ' + str(child))
+                    raise ValueError('Saved Monitorize setup data belongs to another account: ' + str(child))
 
 
 def remove_firewall():
+    try:
+        from monitorize.platform.firewall_scope import PORTS as firewall_ports
+    except ImportError:
+        firewall_ports = ('50084/tcp', '50089/tcp', '50090/tcp', '51100/tcp',
+                          '50098/udp', '50099/udp', '50100/udp', '50102/udp', '50110/udp', '5353/udp')
     firewall = shutil.which('firewall-cmd')
     if firewall:
         status = subprocess.run([firewall, '--state'], capture_output=True, text=True, timeout=10)
@@ -305,6 +310,10 @@ def remove_firewall():
                 services = run([*prefix, '--zone=' + zone, '--list-services']).split()
                 if 'monitorize' in services:
                     run([*prefix, '--zone=' + zone, '--remove-service=monitorize'])
+                ports = run([*prefix, '--zone=' + zone, '--list-ports']).split()
+                for port in firewall_ports:
+                    if port in ports:
+                        run([*prefix, '--zone=' + zone, '--remove-port=' + port])
     ufw = shutil.which('ufw')
     if ufw:
         # show added also sees stored rules when UFW is inactive. Only remove

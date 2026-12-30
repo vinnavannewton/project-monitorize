@@ -35,8 +35,50 @@ UDEV_UINPUT_RULE_TARGET = Path("/etc/udev/rules.d/70-monitorize-uinput.rules")
 UDEV_ACL_RULE_TARGET = Path("/etc/udev/rules.d/99-monitorize-input-access.rules")
 MODULES_LOAD_TARGET = Path("/etc/modules-load.d/monitorize.conf")
 UFW_PROFILE_TARGET = Path("/etc/ufw/applications.d/monitorize")
+UFW_BACKUP_DIR = Path("/var/lib/monitorize/setup-backups")
+HISTORICAL_UFW_PROFILE_HASHES = frozenset({
+    "0b7295ecab888cd71ec5c926b8ef99483d12579016df9203764255de44081d88",
+    "e46207d161b3c5d343252bd64d0334fe3c13f2288e3786190935657278f5720a",
+})
 RECEIPT_DIR = Path("/var/lib/monitorize/setup")
 CAP_SYS_ADMIN = 21
+
+
+def _package_owner(path: Path) -> str | None:
+    for tool, args in (
+        (("/usr/bin/rpm", "/bin/rpm"), ["-qf", "--", str(path)]),
+        (("/usr/bin/dpkg-query", "/bin/dpkg-query"), ["-S", "--", str(path)]),
+        (("/usr/bin/pacman", "/bin/pacman"), ["-Qo", "--", str(path)]),
+    ):
+        binary = command_path(*tool)
+        if not binary:
+            continue
+        res = command_result([binary, *args])
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip().splitlines()[0]
+    return None
+
+
+def _install_ufw_profile(target: Path, data: bytes) -> None:
+    if target.exists() or target.is_symlink():
+        fd = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 4096:
+                raise RuntimeError("Unsafe existing UFW Monitorize profile; it was preserved.")
+            existing = stream.read(4097)
+        if existing == data:
+            return
+        if _package_owner(target):
+            raise RuntimeError(
+                "The UFW Monitorize profile is owned by a system package and differs from the bundled profile; it was preserved."
+            )
+        if hashlib.sha256(existing).hexdigest() not in HISTORICAL_UFW_PROFILE_HASHES:
+            raise RuntimeError(
+                "The UFW Monitorize profile was customized. Review the conflicting configuration; it was preserved."
+            )
+        write_root_file(UFW_BACKUP_DIR / f"ufw.profile-{secrets.token_hex(8)}.bak", existing, mode=0o600)
+    write_root_file(target, data, mode=0o644)
 
 
 def command_path(*candidates: str) -> str | None:
@@ -321,7 +363,7 @@ def enable_firewall(
         lines = state.stdout.splitlines()
         if "Status: active" in lines:
             ufw_profile = _read_asset_bytes(assets_dir, "monitorize.ufw.profile", max_size=4096)
-            write_root_file(UFW_PROFILE_TARGET, ufw_profile, mode=0o644)
+            _install_ufw_profile(UFW_PROFILE_TARGET, ufw_profile)
             run([ufw, "allow", "Monitorize"])
             run([ufw, "app", "update", "Monitorize"])
             rules = run([ufw, "status"])

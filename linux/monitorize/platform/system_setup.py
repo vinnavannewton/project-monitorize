@@ -209,7 +209,7 @@ def kms_setup_command(binary):
     pkexec = shutil.which("pkexec")
     if not pkexec:
         return None, {"success": False, "message": "Polkit (pkexec) is not installed."}
-    return [pkexec, str(HELPER), "--kms-binary", str(path),
+    return [pkexec, "--disable-internal-agent", str(HELPER), "--kms-binary", str(path),
             "--kms-device", str(info.st_dev), "--kms-inode", str(info.st_ino)], None
 
 
@@ -234,7 +234,7 @@ def vkms_authorization_command(enabled):
     pkexec = shutil.which('pkexec')
     if not pkexec:
         return None, {'success': False, 'message': 'Polkit (pkexec) is not installed.'}
-    return [pkexec, str(VKMS_AUTHORIZATION_HELPER), action], None
+    return [pkexec, '--disable-internal-agent', str(VKMS_AUTHORIZATION_HELPER), action], None
 
 
 def _flatpak_host_input_group() -> tuple[int | None, bool, bool]:
@@ -621,7 +621,7 @@ def _remote_login_command(action, *arguments):
     pkexec = shutil.which('pkexec')
     if not pkexec:
         raise RuntimeError('Install Polkit and run an authentication agent in your desktop.')
-    return [pkexec, str(HELPER), '--remote-login', action, *arguments]
+    return [pkexec, '--disable-internal-agent', str(HELPER), '--remote-login', action, *arguments]
 
 
 def _remote_login_conflict(status):

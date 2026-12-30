@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Authorized, fixed-purpose source setup/cache/legacy cleanup. Never build as root."""
 import argparse
+import grp
 import hashlib
 import importlib.util
 import json
@@ -23,18 +24,49 @@ LEGACY=(Path('/usr/libexec/monitorize/monitorize-source-vkms-helper'),
         Path('/usr/share/polkit-1/actions/io.github.vinnavannewton.monitorize.source-vkms.policy'))
 
 
+def _is_private_user_group(user):
+    """True when user.pw_gid is a private user group with no other members or passwd entries."""
+    try:
+        group = grp.getgrgid(user.pw_gid)
+    except KeyError:
+        return False
+    if any(member and member != user.pw_name for member in group.gr_mem):
+        return False
+    for entry in pwd.getpwall():
+        if entry.pw_gid == user.pw_gid and entry.pw_uid != user.pw_uid:
+            return False
+    return True
+
+
+def _mode_safe_for_user(info, user):
+    if info.st_uid != user.pw_uid:
+        return False
+    if info.st_mode & 0o002:
+        return False
+    if info.st_mode & 0o020:
+        return info.st_gid == user.pw_gid and _is_private_user_group(user)
+    return True
+
+
 def source_read(relative,uid):
     if Path(relative).is_absolute() or '..' in Path(relative).parts:raise ValueError('Unsafe source path.')
+    user=pwd.getpwuid(uid)
     flags=os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC
     fd=os.open(ROOT,flags|os.O_DIRECTORY)
     try:
+        root_info=os.fstat(fd)
+        if not stat.S_ISDIR(root_info.st_mode) or not _mode_safe_for_user(root_info,user):
+            raise ValueError('Unsafe source setup directory.')
         for component in Path(relative).parts[:-1]:
             following=os.open(component,flags|os.O_DIRECTORY,dir_fd=fd)
             os.close(fd);fd=following
+            dir_info=os.fstat(fd)
+            if not stat.S_ISDIR(dir_info.st_mode) or not _mode_safe_for_user(dir_info,user):
+                raise ValueError('Unsafe source setup directory.')
         source=os.open(Path(relative).name,flags|os.O_NONBLOCK,dir_fd=fd)
         with os.fdopen(source,'rb') as stream:
             info=os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_uid!=uid or info.st_nlink!=1 or info.st_mode & 0o022 or info.st_size>1024*1024:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink!=1 or not _mode_safe_for_user(info,user) or info.st_size>1024*1024:
                 raise ValueError('Unsafe source setup file.')
             return stream.read(1024*1024+1)
     finally:os.close(fd)
@@ -153,7 +185,7 @@ def main():
         raw=os.environ.get('PKEXEC_UID','')
         if os.geteuid()!=0 or not raw.isdecimal() or int(raw)<=0:raise ValueError('Authorize this source action through Polkit.')
         user=pwd.getpwuid(int(raw));info=ROOT.stat()
-        if info.st_uid!=user.pw_uid or info.st_mode & 0o022 or not (ROOT/'.gitmodules').is_file():
+        if not _mode_safe_for_user(info,user) or not (ROOT/'.gitmodules').is_file():
             raise ValueError('Select the caller-owned Monitorize checkout.')
         if args.helper_args and args.action!='bootstrap':raise ValueError('Only bootstrap can continue system setup.')
         if args.action.startswith('uninstall-'):

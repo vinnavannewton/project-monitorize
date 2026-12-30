@@ -754,7 +754,7 @@ def install_update(prepared, log=lambda text: None, *, resume_expired=False):
         pkexec = shutil.which('pkexec')
         if not pkexec:
             return dict(success=False, message='Polkit is required for graphical updates.')
-        command = [pkexec, '/usr/bin/python3', '-I', '-B',
+        command = [pkexec, '--disable-internal-agent', '/usr/bin/python3', '-I', '-B',
                    str(Path(prepared['checkout']) / 'monitorize_vkms/managed_install.py'),
                    'resume-expired' if resume_expired else 'install', '--revision', prepared['revision']]
     from monitorize.platform.polkit_agent import agent_missing, start_agent

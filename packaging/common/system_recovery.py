@@ -65,6 +65,34 @@ def write_owned(path,data,mode=0o644):
     finally:temporary.unlink(missing_ok=True)
 
 
+BACKUP_ROOT = Path('/var/lib/monitorize/setup-backups')
+# SHA-256 digests of previously shipped Monitorize system templates, allowing
+# safe backup-and-upgrade of unowned historical templates without overwriting
+# user-customized profiles.
+HISTORICAL_HASHES = {
+    'firewalld.xml': frozenset({
+        '9346f86b15c325863eb759237b35cf7a860f09d4684d7b33983e927210b3a848',
+        'ae95770bc1460dc37e5d17e4e18d01987da11e747cc518827482f82ee33e71d5',
+        'a657636ca6332ca7bc7d7c349e368891ed54b324393cabca844aac3037f0d534',
+        '653cf0cb3f4d7e80d8a0404645de7715d3acaa5f48ba12ac7be970c1b0fc37cd',
+        '8426473eb6323e7536a77d4401674ea22a427496a6576fab087b9d335d8b4f08',
+        '4cd5bf926da963416f392d3847e4633e40d8a5c1a3130f9a6e1907434f98d1c2',
+    }),
+    'ufw.profile': frozenset({
+        '0b7295ecab888cd71ec5c926b8ef99483d12579016df9203764255de44081d88',
+        'e46207d161b3c5d343252bd64d0334fe3c13f2288e3786190935657278f5720a',
+    }),
+    'uinput.rules': frozenset({
+        '3c5def66d8d57a42e0636bf68557b293d3dadd6c208807523ecff5e499422258',
+        '3a701a47960a41a6da5e19599f4dfeac7eab35b3ab7a066fa5ec8bce781dbdae',
+        'ba7d0d06f03640437addd85065291c79268c70b86ee0d29568d36ec49b35d1d9',
+    }),
+    'uinput-access.rules': frozenset({
+        '4fcc72ac2d12fea6dbffc1074ea8edf1aca58c3d3402c3ad432b3b26853f7c0e',
+    }),
+}
+
+
 def restore_asset(name):
     if name not in TARGETS:raise ValueError('Unsupported recovery asset.')
     manifest=json.loads(read_safe(ASSETS/'manifest.json'))
@@ -72,9 +100,17 @@ def restore_asset(name):
     if hashlib.sha256(data).hexdigest()!=manifest.get(name):raise ValueError('Recovery template integrity check failed.')
     target=TARGETS[name]
     if target.exists() or target.is_symlink():
-        if read_safe(target)!=data:
+        existing=read_safe(target)
+        if existing==data:
+            return False
+        package=owner(target)
+        if package:
+            raise ValueError('The Monitorize profile is owned by a package and differs from the template; it was preserved.')
+        if hashlib.sha256(existing).hexdigest() not in HISTORICAL_HASHES.get(name, frozenset()):
             raise ValueError('The Monitorize profile was modified. Review the conflicting configuration; it was preserved.')
-        return False
+        write_owned(BACKUP_ROOT/f'{name}-{secrets.token_hex(8)}.bak', existing, 0o600)
+        write_owned(target, data)
+        return True
     package=owner(target)
     if package and package!=owner(ASSETS/name):
         raise ValueError('Recovery template does not belong to the installed package.')

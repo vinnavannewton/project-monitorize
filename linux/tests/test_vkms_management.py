@@ -156,7 +156,7 @@ class VkmsManagementTests(unittest.TestCase):
             result=m.install_update(dict(checkout='/fixture with spaces',revision='a'*40),resume_expired=True)
         self.assertTrue(result['success'])
         command=spawn.call_args.args[0]
-        self.assertEqual(command, ['/usr/bin/pkexec','/usr/bin/python3','-I','-B',
+        self.assertEqual(command, ['/usr/bin/pkexec','--disable-internal-agent','/usr/bin/python3','-I','-B',
             '/fixture with spaces/monitorize_vkms/managed_install.py','resume-expired','--revision','a'*40])
         self.assertNotIn('shell',spawn.call_args.kwargs)
 

@@ -299,6 +299,52 @@ class SourceUninstallerTests(unittest.TestCase):
                     if child.poll() is None: child.kill(); child.wait()
                     os.close(master)
 
+    def test_remove_firewall_cleans_explicit_ports_and_legacy_service(self):
+        calls = []
+        def fake_run(cmd):
+            calls.append(cmd)
+            if '--get-zones' in cmd:
+                return 'public\n'
+            if '--list-services' in cmd:
+                return 'ssh monitorize\n'
+            if '--list-ports' in cmd:
+                return '50084/tcp 50089/tcp 5353/udp 8080/tcp\n'
+            return ''
+        with patch.object(u.shutil, 'which', side_effect=lambda name: '/usr/bin/firewall-cmd' if name == 'firewall-cmd' else None), \
+             patch.object(u.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, 'running\n', '')), \
+             patch.object(u, 'run', side_effect=fake_run):
+            u.remove_firewall()
+        removed_ports = [c[-1] for c in calls if any(arg.startswith('--remove-port=') for arg in c)]
+        self.assertIn('--remove-port=50084/tcp', removed_ports)
+        self.assertIn('--remove-port=50089/tcp', removed_ports)
+        self.assertIn('--remove-port=5353/udp', removed_ports)
+        self.assertNotIn('--remove-port=8080/tcp', removed_ports)
+        self.assertTrue(any('--remove-service=monitorize' in c for c in calls))
+
+    def test_check_system_account_refuses_other_uid_setup_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root / 'var/lib/monitorize/setup/1001.json', '{"uid": 1001}')
+            with self.assertRaisesRegex(ValueError, 'another account'):
+                u.check_system_account(1000, root=root)
+
+    def test_source_maintenance_allows_private_upg_and_rejects_world_or_shared_group(self):
+        sm_spec = importlib.util.spec_from_file_location('source_maint_test', ROOT / 'scripts/source-maintenance.py')
+        sm = importlib.util.module_from_spec(sm_spec)
+        sm_spec.loader.exec_module(sm)
+        fake_user = types.SimpleNamespace(pw_uid=1000, pw_gid=1000, pw_name='alice')
+        fake_group_private = types.SimpleNamespace(gr_mem=[])
+        fake_group_shared = types.SimpleNamespace(gr_mem=['bob'])
+        mode_664 = types.SimpleNamespace(st_uid=1000, st_gid=1000, st_mode=0o100664)
+        mode_666 = types.SimpleNamespace(st_uid=1000, st_gid=1000, st_mode=0o100666)
+        with patch.object(sm.grp, 'getgrgid', return_value=fake_group_private), \
+             patch.object(sm.pwd, 'getpwall', return_value=[fake_user]):
+            self.assertTrue(sm._mode_safe_for_user(mode_664, fake_user))
+            self.assertFalse(sm._mode_safe_for_user(mode_666, fake_user))
+        with patch.object(sm.grp, 'getgrgid', return_value=fake_group_shared), \
+             patch.object(sm.pwd, 'getpwall', return_value=[fake_user]):
+            self.assertFalse(sm._mode_safe_for_user(mode_664, fake_user))
+
 
 if __name__ == '__main__':
     unittest.main()
