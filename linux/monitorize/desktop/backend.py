@@ -55,7 +55,7 @@ from monitorize.platform.sunshine_service import (
 )
 from monitorize.platform.system_setup import (
     apply_system_setup, get_system_setup_status, parse_system_setup_result,
-    system_setup_command,
+    system_setup_command, _is_flatpak, flatpak_host_setup_paths,
 )
 from monitorize.platform.utils import LINUX_DIR, get_local_ip
 from monitorize.platform.monitorize_vkms_dbus import MonitorizeVkmsClient, VkmsCliNotFoundError
@@ -308,6 +308,8 @@ class MonitorizeBackend(QObject):
     uiVisibleChanged = pyqtSignal(bool)
     systemSetupFinished = pyqtSignal("QVariantMap")
     systemSetupProgressReady = pyqtSignal("QVariantMap")
+    systemSetupStatusReady = pyqtSignal(int, "QVariantMap")
+    _setupStatusChecked = pyqtSignal(int, object)
     firewallScopeReady = pyqtSignal('QVariantMap')
     systemSetupAttentionChanged = pyqtSignal()
     _firewallScopeWorkerFinished = pyqtSignal(int, object)
@@ -361,7 +363,6 @@ class MonitorizeBackend(QObject):
         self._system_setup_process = None
         self._system_setup_request_id = None
         self._system_setup_is_vkms_auth = False
-        self._system_setup_timed_out = False
         self._system_setup_cancelled = False
         self._background_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="monitorize-ui")
         self._update_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="monitorize-updates")
@@ -418,9 +419,6 @@ class MonitorizeBackend(QObject):
         self._compositor_ready = False
         self._session_start_generation = 0
         self._sunshineChoicesWorkerFinished.connect(self._finish_sunshine_choices)
-        self._system_setup_timeout = QTimer(self)
-        self._system_setup_timeout.setSingleShot(True)
-        self._system_setup_timeout.timeout.connect(self._timeout_system_setup)
         self._local_ip = get_local_ip()
         self._sunshine_available = find_sunshine_command(1) is not None
         from monitorize.desktop.system_accent import system_accent
@@ -505,7 +503,11 @@ class MonitorizeBackend(QObject):
         self.streaming.primaryReadyChanged.connect(self._resume_vkms_preset)
         self._vkmsWorkerFinished.connect(self._finish_vkms_check)
         self._updateChecked.connect(self._finish_update_check)
-        self._system_setup_available = bool(get_system_setup_status()["available"])
+        self._setup_status_serial = 0
+        self._setupStatusChecked.connect(self._finish_setup_status)
+        # The page checks host authorization and devices in its worker.
+        self._system_setup_available = (bool(flatpak_host_setup_paths()) if _is_flatpak()
+                                        else bool(get_system_setup_status()["available"]))
         self._system_setup_decided = bool(
             general.get("system_setup_decided", False)
         )
@@ -1570,13 +1572,46 @@ class MonitorizeBackend(QObject):
         self.clientDisplaySettingsChanged.emit()
         self.configurationChanged.emit()
 
-    @pyqtSlot(result="QVariantMap")
-    def getSystemSetupStatus(self):
-        return {**get_system_setup_status(),
-                'firewall_scope_current': self._firewall_scope_status.get('scope_current'),
-                'firewall_scope_checking': self._firewall_scope_busy,
-                'firewall_scope_polkit_restricted': bool(self._firewall_scope_status.get('polkit_restricted')),
-                'firewall_scope_message': self._firewall_scope_status.get('message', '')}
+    @pyqtSlot(result=int)
+    def requestSystemSetupStatus(self):
+        self._setup_status_serial += 1
+        serial = self._setup_status_serial
+
+        def work():
+            try:
+                status = get_system_setup_status()
+            except Exception as error:
+                status = {'available': False, 'message': f'Could not check host setup: {error}'}
+            try:
+                self._setupStatusChecked.emit(serial, status)
+            except RuntimeError:
+                pass  # The window closed while the host was responding.
+
+        if not self._closing:
+            self._background_executor.submit(work)
+        return serial
+
+    @pyqtSlot(int, object)
+    def _finish_setup_status(self, serial, status):
+        if self._closing:
+            return
+        if serial == self._setup_status_serial:
+            self._set_setup_available(bool(status.get('available')))
+        self.systemSetupStatusReady.emit(serial, {
+            **status,
+            'firewall_scope_current': self._firewall_scope_status.get('scope_current'),
+            'firewall_scope_checking': self._firewall_scope_busy,
+            'firewall_scope_polkit_restricted': bool(self._firewall_scope_status.get('polkit_restricted')),
+            'firewall_scope_message': self._firewall_scope_status.get('message', ''),
+        })
+
+    def _set_setup_available(self, updated):
+        was_pending = self.systemSetupPending
+        if updated != self._system_setup_available:
+            self._system_setup_available = updated
+            self.systemSetupAvailableChanged.emit(updated)
+        if was_pending != self.systemSetupPending:
+            self.systemSetupPendingChanged.emit(self.systemSetupPending)
 
     @pyqtProperty(str, notify=systemSetupAttentionChanged)
     def systemSetupAttention(self):
@@ -1677,14 +1712,9 @@ class MonitorizeBackend(QObject):
 
     @pyqtSlot(bool, bool, result="QVariantMap")
     def applySystemSetup(self, enable_input: bool, enable_firewall: bool):
-        was_pending = self.systemSetupPending
         result = apply_system_setup(enable_input, enable_firewall)
-        updated = bool(get_system_setup_status()["available"])
-        if updated != self._system_setup_available:
-            self._system_setup_available = updated
-            self.systemSetupAvailableChanged.emit(updated)
-        if was_pending != self.systemSetupPending:
-            self.systemSetupPendingChanged.emit(self.systemSetupPending)
+        if not _is_flatpak():
+            self._set_setup_available(bool(get_system_setup_status()["available"]))
         return result
 
     @pyqtProperty(bool, notify=systemSetupRunningChanged)
@@ -1718,7 +1748,6 @@ class MonitorizeBackend(QObject):
             return
         self._firewall_scope_generation += 1
         process = QProcess(self)
-        self._system_setup_timed_out = False
         self._system_setup_cancelled = False
         self._system_setup_is_vkms_auth = False
         self._system_setup_process = process
@@ -1792,7 +1821,7 @@ class MonitorizeBackend(QObject):
             self.vkmsAuthorizationChanged.emit(error)
             return
         process = QProcess(self)
-        self._system_setup_timed_out = self._system_setup_cancelled = False
+        self._system_setup_cancelled = False
         self._system_setup_request_id = None
         self._system_setup_is_vkms_auth = True
         self._system_setup_process = process
@@ -1811,7 +1840,6 @@ class MonitorizeBackend(QObject):
         is_vkms_auth = getattr(self, '_system_setup_is_vkms_auth', False)
         self._system_setup_is_vkms_auth = False
         self._system_setup_process = None
-        self._system_setup_timeout.stop()
         process.deleteLater()
         if self._system_setup_request_id and not result.get('outcome_unknown'):
             from monitorize.platform.system_setup import clear_setup_request
@@ -1822,13 +1850,8 @@ class MonitorizeBackend(QObject):
             self.vkmsAuthorizationChanged.emit(result)
             self.refreshVkmsAuthorization()
             return
-        was_pending = self.systemSetupPending
-        updated = bool(get_system_setup_status()["available"])
-        if updated != self._system_setup_available:
-            self._system_setup_available = updated
-            self.systemSetupAvailableChanged.emit(updated)
-        if was_pending != self.systemSetupPending:
-            self.systemSetupPendingChanged.emit(self.systemSetupPending)
+        if not _is_flatpak():
+            self._set_setup_available(bool(get_system_setup_status()["available"]))
         from monitorize.platform.system_setup import save_setup_progress
         if result.get('actions') and not save_setup_progress(result['actions']):
             result = {**result, 'success': False, 'message': result.get('message', '') + ' Could not save setup progress. Check configuration directory permissions.'}
@@ -1843,8 +1866,6 @@ class MonitorizeBackend(QObject):
             return
         if self._system_setup_cancelled:
             result = {"success": False, "outcome_unknown": True, "message": "System setup was interrupted. Refresh status before retrying."}
-        elif self._system_setup_timed_out:
-            result = {"success": False, "outcome_unknown": True, "message": "System setup is still being checked. Refresh its saved outcome before retrying."}
         else:
             stdout=bytes(process.readAllStandardOutput()).decode("utf-8", "replace")
             stderr=bytes(process.readAllStandardError()).decode("utf-8", "replace")
@@ -1853,7 +1874,6 @@ class MonitorizeBackend(QObject):
                     and getattr(self,'_system_setup_agent_retried',0) < 3):
                 self._system_setup_agent_retried += 1
                 if start_agent():
-                    self._system_setup_timeout.stop()
                     QTimer.singleShot(500 * self._system_setup_agent_retried,lambda:self._retry_system_setup_agent(process))
                     return
             result = parse_system_setup_result(exit_code,stdout,stderr,self._system_setup_request_id)
@@ -1869,7 +1889,6 @@ class MonitorizeBackend(QObject):
         process = self._system_setup_process
         if process is None:
             return
-        self._system_setup_timeout.stop()
         self._system_setup_process = None
         process.setParent(QCoreApplication.instance())
         process.finished.connect(process.deleteLater)
@@ -1888,12 +1907,6 @@ class MonitorizeBackend(QObject):
     def _system_setup_process_error(self, error):
         if error == QProcess.ProcessError.FailedToStart:
             self._complete_system_setup({"success": False, "message": "Could not start system setup."})
-
-    def _timeout_system_setup(self):
-        process = self._system_setup_process
-        if process is not None:
-            self._system_setup_timed_out = True
-            self._leave_system_setup_running()
 
     @pyqtSlot()
     def finishSystemSetup(self):

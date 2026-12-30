@@ -59,6 +59,34 @@ engine.deleteLater();app.processEvents()
 '''
 
 class SetupCompletionUiTests(unittest.TestCase):
+    def test_async_probe_ignores_stale_status_and_verifies_after_authorization(self):
+        program = PROGRAM.split("page.setProperty('applying',True)")[0]
+        program = program.replace("    decided=0", """    systemSetupStatusReady=pyqtSignal(int,'QVariantMap')
+    serial=0
+    @pyqtSlot(result=int)
+    def requestSystemSetupStatus(self):
+        self.serial+=1
+        return self.serial
+    decided=0""")
+        program += """
+assert backend.serial == 1
+assert not page.property('setupAvailable')
+backend.systemSetupStatusReady.emit(1, dict(available=True))
+assert page.property('setupAvailable')
+page.setProperty('applying', True)
+backend.systemSetupFinished.emit(dict(success=True, actions={'input': dict(success=True)}))
+assert backend.serial == 2
+assert page.property('applying')
+backend.systemSetupStatusReady.emit(1, dict(available=False))
+assert page.property('applying')
+backend.systemSetupStatusReady.emit(2, dict(available=True, input_ready=True))
+assert not page.property('applying')
+assert page.property('inputReady') and page.property('statusSucceeded')
+"""
+        result = subprocess.run([sys.executable, '-c', program], env=dict(os.environ, QT_QPA_PLATFORM='offscreen',
+                                QT_QUICK_BACKEND='software'), capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_success_shows_same_summary_regardless_of_activation_state(self):
         for activation in (False, True):
             program = PROGRAM.split("page.setProperty('applying',True)")[0]

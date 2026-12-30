@@ -42,9 +42,6 @@ class KmsAuthorization(QObject):
         super().__init__(parent)
         self.process = None
         self.request = None
-        self.timer = QTimer(self)
-        self.timer.setSingleShot(True)
-        self.timer.timeout.connect(self._timeout)
 
     @property
     def busy(self):
@@ -190,7 +187,6 @@ class KmsAuthorization(QObject):
     def _finished(self, process, code):
         if self.process is not process:
             return
-        self.timer.stop()
         self.process = None
         stdout=bytes(process.readAllStandardOutput()).decode(errors="replace")
         stderr=bytes(process.readAllStandardError()).decode(errors="replace")
@@ -217,10 +213,6 @@ class KmsAuthorization(QObject):
         else:
             self._next()
 
-    def _timeout(self):
-        # Do not terminate an authorized helper while it commits root assets.
-        self.cancel()
-
     def _complete(self, success, message, instance):
         request, self.request = self.request, None
         self.changed.emit()
@@ -229,7 +221,6 @@ class KmsAuthorization(QObject):
 
     def cancel(self):
         """Stop and shutdown invalidate the continuation even if authorization finishes."""
-        self.timer.stop()
         self.request = None
         # Discard only the desktop continuation. _finished drains the one active
         # helper and releases busy state, preventing overlapping authorization.

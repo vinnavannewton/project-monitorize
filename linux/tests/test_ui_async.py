@@ -73,6 +73,27 @@ class UiAsyncTest(unittest.TestCase):
         self.assertEqual(backend.systemSetupAttention, result['message'])
         self.assertFalse(backend._firewall_scope_busy)
 
+    def test_flatpak_setup_status_keeps_host_probes_off_gui_thread(self):
+        with patch('monitorize.desktop.backend._is_flatpak', return_value=True), \
+             patch('monitorize.desktop.backend.flatpak_host_setup_paths', return_value=('/script', '/assets')):
+            backend = self.make_backend()
+        responses = []
+        backend.systemSetupStatusReady.connect(lambda serial, result: responses.append((serial, result)))
+        main_thread = threading.get_ident()
+        threads = []
+
+        def status():
+            threads.append(threading.get_ident())
+            return dict(available=True, input_ready=True)
+
+        with patch('monitorize.desktop.backend.get_system_setup_status', side_effect=status):
+            token = backend.requestSystemSetupStatus()
+            self.wait_for(backend.systemSetupStatusReady)
+        self.assertEqual(len(threads), 1)
+        self.assertNotEqual(threads[0], main_thread)
+        self.assertEqual(responses[0][0], token)
+        self.assertTrue(responses[0][1]['input_ready'])
+
     def test_scoped_setup_uses_reviewed_snapshot_and_blocks_unavailable_checks(self):
         backend = self.make_backend()
         failures = []

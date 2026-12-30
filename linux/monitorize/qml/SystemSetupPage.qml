@@ -42,8 +42,18 @@ Item {
     signal setupCompleted()
     signal cancellationRequested()
 
+    property int statusTicket: 0
+    property var pendingResult: null
+
     function refreshStatus() {
-        let status = backend.getSystemSetupStatus()
+        if (typeof backend.requestSystemSetupStatus === "function") {
+            if (!page.statusTicket) page.statusTicket = backend.requestSystemSetupStatus()
+            return
+        }
+        receiveStatus(backend.getSystemSetupStatus())
+    }
+
+    function receiveStatus(status) {
         setupAvailable = status["available"] === true
         page.helperBusy = status["busy"] === true
         page.helperInterrupted = status["interrupted"] === true
@@ -115,7 +125,7 @@ Item {
     }
     Component.onCompleted: {
         refreshStatus()
-        if (typeof backend.refreshFirewallScope === "function") backend.refreshFirewallScope()
+        if (!page.statusTicket && typeof backend.refreshFirewallScope === "function") backend.refreshFirewallScope()
     }
     Timer {
         interval: 1000
@@ -148,79 +158,99 @@ Item {
         }
         function onSystemSetupFinished(result) {
             if (!page.applying) return
-            page.applying = false
-            page.submittedInPage = true
-            page.helperInterrupted = false
-            page.statusSucceeded = result["success"] === true
-            page.statusFailed = !page.statusSucceeded
-            let completed = Object.assign({}, page.completedActions)
-            let actions = result["actions"] || ({})
-            if (Object.keys(actions).length) {
-                page.hostStarted = true
-                page.finishedActions = Object.keys(actions).length
+            if (typeof backend.requestSystemSetupStatus === "function") {
+                page.pendingResult = result
+                page.statusTicket = backend.requestSystemSetupStatus()
+                return
             }
-            for (let name in actions) {
-                if (actions[name]["success"] === true) completed[name] = actions[name]["message"] || "Completed"
-            }
-            page.completedActions = completed
-            if (actions["input"] && actions["input"]["success"] === true) page.inputRequested = false
-            if (actions["firewall"] && actions["firewall"]["success"] === true) page.firewallRequested = false
-            if (actions["kms_bridge"] && actions["kms_bridge"]["success"] === true) page.kmsBridgeRequested = false
-            let status = backend.getSystemSetupStatus()
-            page.inputLogoutRequired = status["logout_required"] === true
-            page.inputReady = status["input_ready"] === true
-            page.inputStateMessage = status["input_message"] || "Input has not been configured."
-            page.isFlatpak = status["is_flatpak"] === true
-            page.kmsBridgeReady = status["kms_bridge_ready"] === true
-            page.kmsBridgeLogoutRequired = page.isFlatpak && status["kms_bridge_code"] === "logout_required"
-            page.kmsBridgeMessage = status["kms_bridge_message"] || page.kmsBridgeMessage
-            let kmsBridgeUnverified = actions["kms_bridge"] && actions["kms_bridge"]["success"] === true
-                && !page.kmsBridgeReady && !page.kmsBridgeLogoutRequired
-            if (kmsBridgeUnverified) {
-                delete completed["kms_bridge"]
-                page.completedActions = completed
-                page.statusSucceeded = false
-                page.statusFailed = true
-                page.kmsBridgeRequested = true
-            }
-            if (actions["firewall"] && actions["firewall"]["success"] === true) {
-                if (status["firewall_scope_checking"]) {
-                    page.waitingForScope = page.statusSucceeded
-                    page.statusSucceeded = false
-                } else if (status["firewall_scope_current"] === false) {
-                    page.statusSucceeded = false
-                    page.firewallRequested = true
-                }
-            }
-            if (actions["input"] && actions["input"]["success"] === true && !page.inputReady && !page.inputLogoutRequired) {
-                page.statusSucceeded = false
-                page.waitingForScope = false
-                page.inputRequested = true
-            }
-            page.statusMessage = result["message"] || "System setup failed."
-            if (Object.keys(actions).length) {
-                let outcomes = []
-                for (let name in actions) {
-                    if (name === "kms_bridge" && (kmsBridgeUnverified || page.kmsBridgeLogoutRequired))
-                        outcomes.push(page.kmsBridgeMessage)
-                    else if (name === "input" && actions[name]["success"])
-                        outcomes.push(page.inputStateMessage)
-                    else
-                        outcomes.push(actions[name]["message"])
-                }
-                page.statusMessage = outcomes.join("\n")
-            }
-            if (completed["input"]) completed["input"] = page.inputStateMessage
-            let summaries = []
-            for (let name in completed) {
-                if (page.statusMessage.indexOf(completed[name]) === -1) summaries.push(completed[name])
-            }
-            if (summaries.length) page.statusMessage = summaries.join("\n") + "\n" + page.statusMessage
-            if (page.inputLogoutRequired && page.statusMessage.indexOf(page.inputStateMessage) === -1)
-                page.statusMessage += "\nLog out and back in to enable input in this session."
-            if (page.kmsBridgeLogoutRequired && page.statusMessage.indexOf(page.kmsBridgeMessage) === -1)
-                page.statusMessage += "\n" + page.kmsBridgeMessage
+            page.finishWithStatus(result, backend.getSystemSetupStatus())
         }
+        function onSystemSetupStatusReady(ticket, status) {
+            if (ticket !== page.statusTicket) return
+            page.statusTicket = 0
+            if (page.pendingResult !== null) {
+                let result = page.pendingResult
+                page.pendingResult = null
+                page.finishWithStatus(result, status)
+            } else {
+                page.receiveStatus(status)
+                if (typeof backend.refreshFirewallScope === "function") backend.refreshFirewallScope()
+            }
+        }
+    }
+
+    function finishWithStatus(result, status) {
+        page.applying = false
+        page.submittedInPage = true
+        page.helperInterrupted = false
+        page.statusSucceeded = result["success"] === true
+        page.statusFailed = !page.statusSucceeded
+        let completed = Object.assign({}, page.completedActions)
+        let actions = result["actions"] || ({})
+        if (Object.keys(actions).length) {
+            page.hostStarted = true
+            page.finishedActions = Object.keys(actions).length
+        }
+        for (let name in actions) {
+            if (actions[name]["success"] === true) completed[name] = actions[name]["message"] || "Completed"
+        }
+        page.completedActions = completed
+        if (actions["input"] && actions["input"]["success"] === true) page.inputRequested = false
+        if (actions["firewall"] && actions["firewall"]["success"] === true) page.firewallRequested = false
+        if (actions["kms_bridge"] && actions["kms_bridge"]["success"] === true) page.kmsBridgeRequested = false
+        page.inputLogoutRequired = status["logout_required"] === true
+        page.inputReady = status["input_ready"] === true
+        page.inputStateMessage = status["input_message"] || "Input has not been configured."
+        page.isFlatpak = status["is_flatpak"] === true
+        page.kmsBridgeReady = status["kms_bridge_ready"] === true
+        page.kmsBridgeLogoutRequired = page.isFlatpak && status["kms_bridge_code"] === "logout_required"
+        page.kmsBridgeMessage = status["kms_bridge_message"] || page.kmsBridgeMessage
+        let kmsBridgeUnverified = actions["kms_bridge"] && actions["kms_bridge"]["success"] === true
+            && !page.kmsBridgeReady && !page.kmsBridgeLogoutRequired
+        if (kmsBridgeUnverified) {
+            delete completed["kms_bridge"]
+            page.completedActions = completed
+            page.statusSucceeded = false
+            page.statusFailed = true
+            page.kmsBridgeRequested = true
+        }
+        if (actions["firewall"] && actions["firewall"]["success"] === true) {
+            if (status["firewall_scope_checking"]) {
+                page.waitingForScope = page.statusSucceeded
+                page.statusSucceeded = false
+            } else if (status["firewall_scope_current"] === false) {
+                page.statusSucceeded = false
+                page.firewallRequested = true
+            }
+        }
+        if (actions["input"] && actions["input"]["success"] === true && !page.inputReady && !page.inputLogoutRequired) {
+            page.statusSucceeded = false
+            page.waitingForScope = false
+            page.inputRequested = true
+        }
+        page.statusMessage = result["message"] || "System setup failed."
+        if (Object.keys(actions).length) {
+            let outcomes = []
+            for (let name in actions) {
+                if (name === "kms_bridge" && (kmsBridgeUnverified || page.kmsBridgeLogoutRequired))
+                    outcomes.push(page.kmsBridgeMessage)
+                else if (name === "input" && actions[name]["success"])
+                    outcomes.push(page.inputStateMessage)
+                else
+                    outcomes.push(actions[name]["message"])
+            }
+            page.statusMessage = outcomes.join("\n")
+        }
+        if (completed["input"]) completed["input"] = page.inputStateMessage
+        let summaries = []
+        for (let name in completed) {
+            if (page.statusMessage.indexOf(completed[name]) === -1) summaries.push(completed[name])
+        }
+        if (summaries.length) page.statusMessage = summaries.join("\n") + "\n" + page.statusMessage
+        if (page.inputLogoutRequired && page.statusMessage.indexOf(page.inputStateMessage) === -1)
+            page.statusMessage += "\nLog out and back in to enable input in this session."
+        if (page.kmsBridgeLogoutRequired && page.statusMessage.indexOf(page.kmsBridgeMessage) === -1)
+            page.statusMessage += "\n" + page.kmsBridgeMessage
     }
 
     function completeSetup() {
@@ -409,7 +439,7 @@ Item {
         }
 
         Text {
-            visible: !setupAvailable
+            visible: !setupAvailable && !page.statusTicket
             text: "System setup needs Polkit and trusted Monitorize setup assets."
             color: theme.errorText
             font.pixelSize: 12
@@ -492,7 +522,7 @@ Item {
                 Layout.fillWidth: true
                 visible: !page.statusSucceeded
                 text: page.applying || page.helperBusy ? "Applying setup…" : page.waitingForScope ? "Verifying setup…" : "Authorize and finish setup"
-                enabled: setupAvailable && !helperBusy && !applying && !page.waitingForScope &&
+                enabled: setupAvailable && !page.statusTicket && !helperBusy && !applying && !page.waitingForScope &&
                          (inputCheck.checked || firewallCheck.checked || (page.isFlatpak && kmsBridgeCheck.checked)) &&
                          (!firewallCheck.checked || typeof backend.refreshFirewallScope !== "function" ||
                           (page.scopeLoaded &&
