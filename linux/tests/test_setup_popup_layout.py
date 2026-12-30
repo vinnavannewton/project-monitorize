@@ -67,6 +67,14 @@ class SetupPopupLayoutTests(unittest.TestCase):
             capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_firewall_failure_allows_input_only_setup(self):
+        self.run_qml(r'''
+backend.firewallScopeReady.emit(dict(available=False, running=False, zones=[], message='Probe failed'))
+settle()
+assert not named('systemSetupFirewallCheck').property('checked')
+assert named('systemSetupAuthorizeButton').property('enabled')
+''')
+
     def test_refresh_does_not_authorize_replacement_network(self):
         self.run_qml(r'''
 emit_scope(['home','docker'])

@@ -28,7 +28,7 @@ VENV_DIR="${PROJECT_DIR}/venv"
 HELPER_NAME="monitorize-kde-virtual-output"
 HELPER_BUILD="${PROJECT_DIR}/native/kde_virtual_output/build.sh"
 HELPER_PATH="${VENV_DIR}/bin/${HELPER_NAME}"
-HELPER_DESKTOP_FILE="${APP_ID}-kde-virtual-output.desktop"
+HELPER_DESKTOP_FILE="${APP_ID}-source-kde-virtual-output.desktop"
 REPOSITORY_DIR="$(cd "${PROJECT_DIR}/.." && pwd)"
 SUNSHINE_SUBMODULE_DIR="${REPOSITORY_DIR}/external/sunshine"
 SUNSHINE_BUILD_DIR="${SUNSHINE_SUBMODULE_DIR}/build"
@@ -44,13 +44,15 @@ CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}"
 DATA_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}"
 DESKTOP_DIR="${DATA_HOME}/applications"
 ICON_CACHE_DIR="${DATA_HOME}/icons/hicolor"
-ICON_DIR="${ICON_CACHE_DIR}/192x192/apps"
+ICON_DIR="${ICON_CACHE_DIR}/512x512/apps"
 ICON_DEST="${ICON_DIR}/${APP_ID}.png"
 
 remove_legacy_udp_entries() {
     rm -f "${DESKTOP_DIR}/monitorize-udp.desktop"
     rm -f "${DESKTOP_DIR}/monitorize-udp-kde-virtual-output.desktop"
     rm -f "${ICON_DIR}/monitorize-udp.png"
+    rm -f "${ICON_CACHE_DIR}/192x192/apps/monitorize-udp.png"
+    rm -f "${ICON_CACHE_DIR}/192x192/apps/${APP_ID}.png"
 }
 
 check_vkms_cli() {
@@ -1029,6 +1031,13 @@ NoDisplay=true
 Terminal=false
 X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1
 EOF
+# Preserve user-edited entries and permissions for other source checkouts.
+OLD_HELPER_ENTRY="${DESKTOP_DIR}/${APP_ID}-kde-virtual-output.desktop"
+if [[ -f "$OLD_HELPER_ENTRY" && ! -L "$OLD_HELPER_ENTRY" ]] &&
+   cmp -s "$OLD_HELPER_ENTRY" "${DESKTOP_DIR}/${HELPER_DESKTOP_FILE}"
+then
+    rm -f -- "$OLD_HELPER_ENTRY"
+fi
 echo "✓ KWin virtual-output permission registered"
 
 # ── Refresh desktop database ─────────────────────────────────────────

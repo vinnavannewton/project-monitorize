@@ -686,8 +686,8 @@ class MonitorizeBackend(QObject):
     def repairRemoteLogin(self):
         if self._remote_setup_busy or self._closing:
             return
-        from monitorize.platform.remote_login_repair import repair_options
-        options = repair_options()
+        # The worker rechecks package ownership before staging any changes.
+        options = self._remote_repair_options
         if not options['repair_kind']:
             self.remoteLoginSetupFinished.emit({'success': False, 'repair': True, 'message': options['repair_message']})
             return

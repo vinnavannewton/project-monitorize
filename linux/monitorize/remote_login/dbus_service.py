@@ -9,6 +9,7 @@ from threading import BoundedSemaphore
 import dbus
 import dbus.service
 from .logind import CallerAuthenticationError
+from .service import DesktopSeatOwned
 
 NAME='io.github.vinnavannewton.MonitorizeRemoteLogin1'
 PATH='/io/github/vinnavannewton/MonitorizeRemoteLogin1'
@@ -18,6 +19,10 @@ COMPOSITOR_DESKTOP_PROTOCOL = 1
 
 class Rejected(dbus.DBusException):
     _dbus_error_name=NAME+'.Rejected'
+
+
+class DesktopActive(Rejected):
+    _dbus_error_name = NAME + '.DesktopActive'
 
 
 class AuthenticationFailed(Rejected):
@@ -60,6 +65,8 @@ class ExportedService(dbus.service.Object):
     def _invoke(self,method,*args):
         try:return json.dumps(method(*args),separators=(',',':'))
         except CallerAuthenticationError:raise AuthenticationFailed('Caller cannot be verified as the enrolled active graphical session. Launch Monitorize through its desktop controller service.') from None
+        except DesktopSeatOwned:
+            raise DesktopActive('A desktop session now owns the seat.') from None
         except PermissionError:raise Rejected('Caller/session or ownership token is not authorized.') from None
         except Exception as failure:
             print('Remote-login '+method.__name__+' failed: '+type(failure).__name__+': '+str(failure)[:512],flush=True)

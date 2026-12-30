@@ -87,6 +87,14 @@ class RecoveryAssetsTests(unittest.TestCase):
 class SourceMaintenanceTests(unittest.TestCase):
     def setUp(self):self.module=load(ROOT/'scripts/source-maintenance.py')
 
+    def test_recovery_provider_executes_only_checked_bytes(self):
+        data = b"revision = 'validated'"
+        with patch.object(self.module, 'source_read', return_value=data) as read:
+            provider, installed = self.module.provider(os.getuid())
+        read.assert_called_once_with('packaging/common/system_recovery.py', os.getuid())
+        self.assertEqual(provider.revision, 'validated')
+        self.assertEqual(installed, data)
+
     def test_source_read_rejects_symlink_writable_and_hardlinked_files(self):
         m=self.module
         with tempfile.TemporaryDirectory() as temp,patch.object(m,'ROOT',Path(temp)):
@@ -128,11 +136,11 @@ class SourceMaintenanceTests(unittest.TestCase):
         m=self.module;provider=Mock();provider.owner.return_value='foreign'
         with tempfile.TemporaryDirectory() as temp:
             path=Path(temp)/'legacy';path.write_bytes(b'unknown')
-            with patch.object(m,'LEGACY',(path,)),patch.object(m,'provider',return_value=provider):
-                with self.assertRaisesRegex(ValueError,'package owned'):m.cleanup_legacy()
+            with patch.object(m,'LEGACY',(path,)),patch.object(m,'provider',return_value=(provider, b'')):
+                with self.assertRaisesRegex(ValueError,'package owned'):m.cleanup_legacy(os.getuid())
                 self.assertTrue(path.exists())
                 provider.owner.return_value=None;provider.read_safe.return_value=b'unknown'
-                with self.assertRaisesRegex(ValueError,'provenance'):m.cleanup_legacy()
+                with self.assertRaisesRegex(ValueError,'provenance'):m.cleanup_legacy(os.getuid())
                 self.assertTrue(path.exists());provider.write_owned.assert_not_called()
 
 

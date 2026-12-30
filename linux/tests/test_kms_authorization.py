@@ -148,6 +148,17 @@ class KmsAuthorizationTests(unittest.TestCase):
         return [sys.executable, '-c', 'print(' + repr(json.dumps(
             {'success': success, 'message': 'Authorization cancelled.'})) + ')'], None
 
+    def test_cold_service_retries_only_the_read_only_probe(self):
+        with patch.object(kms, 'MonitorizeVkmsClient') as factory:
+            client = factory.return_value
+            client.get_authorization_state.side_effect = [
+                kms.VkmsServiceUnavailableError('starting', 'service_unavailable'),
+                {'unattended_enabled': True},
+            ]
+            self.assertTrue(self.auth._vkms_enabled())
+            self.assertEqual(client.get_authorization_state.call_count, 2)
+            client.close.assert_called_once()
+
     def test_vkms_enrollment_verifies_and_continues_once(self):
         with patch.object(self.auth, '_vkms_enabled', side_effect=[False, True]), \
              patch.object(kms, 'vkms_authorization_command', return_value=self.vkms_command()) as command:

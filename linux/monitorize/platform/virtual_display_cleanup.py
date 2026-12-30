@@ -105,9 +105,11 @@ def _remove_settings_vkms(command, errors):
     independent_ids = []
     pending = []
     try:
+        if not command and not client.is_available():
+            return 0, [], []
         try:
             slots = client.get_status()["displays"]
-            if any(slot.get("protected") for slot in slots.values()):
+            if command and any(slot.get("protected") for slot in slots.values()):
                 removed, managed_ids = _remove_managed_vkms_with_cli(command, errors)
             elif any(slot.get("connector_connected") for slot in slots.values()):
                 pending.append((None, ""))
@@ -198,7 +200,7 @@ def remove_virtual_displays(desktop, *, include_vkms=True, include_independent=F
         )
 
     command = shutil.which('monitorize-vkms') if include_vkms else None
-    if command and include_independent:
+    if include_vkms and include_independent:
         count, removed_managed_ids, removed_independent_ids = _remove_settings_vkms(command, errors)
         removed += count
     elif command:

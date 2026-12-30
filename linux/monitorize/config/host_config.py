@@ -367,7 +367,15 @@ def reload_config(*, restart=False, desktop="", remote_login=None) -> dict:
         except FileNotFoundError:
             raise ValueError("No monitorize.json exists. Run monitorize setup first.") from None
         base = _editor_base(store)
-        candidate = _merge(_validate(base, current), current, edited) if base is not None else edited
+        if base is not None:
+            # Only the internal merge base may predate newly added options.
+            # The user document still goes through strict schema validation.
+            for group in ("general", "primary", "second", "startup", "boot"):
+                if isinstance(base.get(group), dict):
+                    base[group] = {**current[group], **base[group]}
+            candidate = _merge(_validate(base, current), current, edited)
+        else:
+            candidate = edited
         if candidate["boot"] != current["boot"]:
             raise ValueError("Use the authorized boot commands to change boot settings.")
         if (current["boot"]["enabled"] and candidate["general"]["display_idle_timeout_seconds"]

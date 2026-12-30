@@ -133,6 +133,17 @@ def invoking_user():
         raise RuntimeError("The authorizing user no longer exists.") from exc
 
 
+def validate_host_authorization(path):
+    for parent in path.parents:
+        info = parent.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError('Unsafe VKMS authorization helper directory.')
+    info = path.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+            or info.st_mode & 0o022 or not info.st_mode & 0o100):
+        raise ValueError('Unsafe VKMS authorization helper.')
+
+
 def load_setup_module(name, source_relative):
     """Execute captured trusted bytes; never import a replaced sibling as root."""
     here = Path(__file__).absolute()
@@ -453,8 +464,11 @@ def main():
         return
 
     host_authorization = Path('/usr/libexec/monitorize-vkms/monitorize-vkms-authorization')
-    if args.unattended_vkms and not host_authorization.is_file():
-        raise RuntimeError('Install or upgrade monitorize-vkms before enabling Passwordless Display Creation.')
+    if args.unattended_vkms:
+        try:
+            validate_host_authorization(host_authorization)
+        except FileNotFoundError:
+            raise RuntimeError('Install or upgrade monitorize-vkms before enabling Passwordless Display Creation.') from None
     username = invoking_user()
     # A root-owned, non-followed lock serializes all users of the shared assets.
     lock = os.open('/run/monitorize-system-setup.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)

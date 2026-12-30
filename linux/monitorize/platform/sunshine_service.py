@@ -467,6 +467,16 @@ def get_flatpak_kms_bridge_status() -> dict:
         "from pathlib import Path\n"
         "expected_sha, *candidates = sys.argv[1:]\n"
         "getcap = shutil.which('getcap', path='/usr/sbin:/usr/bin:/sbin:/bin')\n"
+        "def session_group_pending(gid):\n"
+        "    if gid in (os.getgid(), *os.getgroups()):\n"
+        "        return False\n"
+        "    try:\n"
+        "        import pwd, grp\n"
+        "        user = pwd.getpwuid(os.getuid())\n"
+        "        group = grp.getgrnam('monitorize-kms')\n"
+        "        return gid == group.gr_gid and gid in os.getgrouplist(user.pw_name, user.pw_gid)\n"
+        "    except (KeyError, OSError):\n"
+        "        return False\n"
         "def check_cap_libcap(raw):\n"
         "    try:\n"
         "        lib = ctypes.CDLL('libcap.so.2', use_errno=True)\n"
@@ -548,6 +558,7 @@ def get_flatpak_kms_bridge_status() -> dict:
         "        'mode': stat.S_IMODE(info.st_mode),\n"
         "        'executable': executable,\n"
         "        'cap_ok': cap_ok,\n"
+        "        'session_group_pending': runtime_ready is False and session_group_pending(info.st_gid),\n"
         "        'runtime_ready': runtime_ready,\n"
         "        'cap_err': cap_err,\n"
         "        'sha256': sha,\n"
@@ -636,7 +647,7 @@ def get_flatpak_kms_bridge_status() -> dict:
             "ready": False,
             "message": "The host monitorize-kms-bridge helper does not match this Flatpak version. Re-authorize KMS bridge setup to update it.",
         }
-    if info.get("executable") is False:
+    if info.get("executable") is False or info.get("session_group_pending") is True:
         return {
             "binary": bridge_path,
             "code": "logout_required",

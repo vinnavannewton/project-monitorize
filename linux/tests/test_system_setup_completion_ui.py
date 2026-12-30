@@ -337,13 +337,17 @@ err = root.findChild(QObject, 'firewallScopeErrorText')
 assert authorize is not None and err is not None
 assert not authorize.property('enabled'), 'Authorize should wait until scope loads'
 
-# Non-Polkit error keeps Authorize disabled
+# A failed probe leaves the independent input action available.
 backend.firewallScopeReady.emit(dict(
     available=False, polkit_restricted=False, running=False, zones=[], fingerprint='',
     needs_attention=True, scope_current=False, message='Host inspection failed.',
 ))
 app.processEvents()
-assert not authorize.property('enabled'), 'Non-Polkit failure must keep Authorize disabled'
+assert authorize.property('enabled'), 'Input setup must remain available'
+assert not page.property('firewallRequested')
+page.setProperty('firewallRequested', True)
+app.processEvents()
+assert not authorize.property('enabled'), 'Explicit firewall selection still needs a verified scope'
 assert err.property('visible')
 assert err.property('text') == 'Host inspection failed.'
 

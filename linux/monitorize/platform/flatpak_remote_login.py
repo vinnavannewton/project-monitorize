@@ -105,7 +105,9 @@ def setup_status(*, desktop_backend='vkms'):
         if entry and not active_conflict and status.get('reason') != 'invalid_enrollment':
             bundled_args = ('status',) if desktop_backend == 'compositor' else ('status', 'vkms')
             bundled = _invoke(*bundled_args, entry=entry, timeout=6)
-            if bundled.get('install_bundled'):
+            if bundled.get('reason') == 'host_support_external':
+                status = {**status, **bundled, 'live_message': bundled.get('message', INSTALL_MESSAGE)}
+            elif bundled.get('install_bundled'):
                 status = bundled
             elif status.get('success') is False:
                 status = bundled

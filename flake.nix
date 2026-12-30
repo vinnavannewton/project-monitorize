@@ -68,6 +68,10 @@
       nixosModules.default = { config, lib, pkgs, ... }:
         let
           cfg = config.programs.monitorize;
+          inputAccess = pkgs.writeShellScript "monitorize-input-access" ''
+            export LD_LIBRARY_PATH=${lib.getLib pkgs.acl}/lib
+            exec ${pkgs.python3}/bin/python3 -I ${./linux/monitorize/platform/input_access.py}
+          '';
         in
         {
           options.programs.monitorize = {
@@ -101,6 +105,7 @@
 
             services.udev.extraRules = ''
               KERNEL=="uinput", MODE="0660", GROUP="monitorize-input", OPTIONS+="static_node=uinput"
+              ACTION=="add|change", KERNEL=="uinput", SUBSYSTEM=="misc", RUN+="${inputAccess}"
             '';
 
             services.avahi = {

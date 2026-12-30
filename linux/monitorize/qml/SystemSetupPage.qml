@@ -97,6 +97,8 @@ Item {
         scopeLoaded = true
         if (scope["available"] === true) scopeInitialized = true
         firewallScope = scope
+        if (scope["available"] === false && scope["polkit_restricted"] !== true && !applying && !waitingForScope)
+            firewallRequested = false
         if (waitingForScope) {
             waitingForScope = false
             statusSucceeded = scope["scope_current"] === true ||
@@ -363,7 +365,7 @@ Item {
                 }
                 Text {
                     objectName: "firewallScopeErrorText"
-                    visible: !page.statusSucceeded && firewallCheck.checked && page.scopeLoaded && page.firewallScope["available"] === false
+                    visible: !page.statusSucceeded && page.scopeLoaded && page.firewallScope["available"] === false
                     text: page.firewallScope["polkit_restricted"] === true
                           ? "System Polkit policy restricts reading firewall zones before approval. Active firewall zones will be detected and configured automatically after administrator approval."
                           : (page.firewallScope["message"] || "Could not inspect firewall networks.")

@@ -635,7 +635,7 @@ class DisplayController:
                 return 0
             outputs = sorted(set(self.headless_monitors()))
             for output in outputs:
-                if (MANAGED_VIRTUAL_OUTPUT_PATTERN.fullmatch(output)
+                if (HYPRLAND_VIRTUAL_OUTPUT_PATTERN.fullmatch(output)
                         and self._remove_hyprland_output(output)):
                     removed += 1
             return removed

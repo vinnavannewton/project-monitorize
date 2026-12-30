@@ -6,9 +6,20 @@ from monitorize.platform import gpu_discovery as gpu
 
 
 class GpuDiscoveryTest(unittest.TestCase):
-    def tearDown(self):
-        gpu.discover_vaapi_h264_gpus.cache_clear()
-        gpu.discover_nvidia_h264_gpus.cache_clear()
+    def test_flatpak_rediscovers_a_hotplugged_vaapi_device(self):
+        node = "/dev/dri/renderD129"
+        with (
+            patch.object(gpu.os.path, "isfile", return_value=True),
+            patch.object(gpu.shutil, "which", return_value="/usr/bin/flatpak-spawn"),
+            patch.object(gpu, "_render_nodes_by_pci", side_effect=[{}, {"0000:03:00.0": node}]),
+            patch.object(gpu, "_run", return_value="VAProfileH264High : VAEntrypointEncSlice") as run,
+        ):
+            self.assertEqual(gpu.discover_vaapi_h264_gpus(), ())
+            self.assertEqual(gpu.discover_vaapi_h264_gpus()[0]["render_node"], node)
+            run.assert_called_once_with([
+                "/usr/bin/flatpak-spawn", "--host", "--directory=/", "vainfo",
+                "--display", "drm", "--device", node,
+            ])
 
     def test_vaapi_lists_only_h264_encode_devices(self):
         with (

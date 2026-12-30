@@ -119,6 +119,25 @@ class VirtualDisplayCleanupTest(unittest.TestCase):
         self.assertTrue(result['success'])
         self.assertEqual(result['message'], 'Removed virtual displays')
 
+    def test_sandbox_cleanup_includes_named_displays_without_host_cli(self):
+        with (patch.object(cleanup, '_close_display_owners', return_value=(0, [])),
+              patch.object(cleanup, 'DisplayController') as controller,
+              patch.object(cleanup.shutil, 'which', return_value=None),
+              patch.object(cleanup, 'MonitorizeVkmsClient') as host):
+            controller.return_value.remove_stagnant_virtual_displays.return_value = 0
+            client = host.return_value
+            client.is_available.return_value = True
+            client.get_status.return_value = {'displays': {}}
+            client.list_named_displays.return_value = [
+                {'name': 'Monitorize Display 4', 'managed': False},
+                {'name': 'Personal', 'managed': False},
+            ]
+            result = cleanup.remove_virtual_displays('gnome', include_independent=True)
+            self.assertEqual(result['removed_independent_ids'], [4])
+            client.remove_named_display.assert_called_once_with('Monitorize Display 4')
+            client.remove_all.assert_not_called()
+            client.close.assert_called_once()
+
     def test_settings_removes_managed_and_named_displays_through_host_service(self):
         with (patch.object(cleanup, '_close_display_owners', return_value=(0, [])),
               patch.object(cleanup, 'DisplayController') as controller,

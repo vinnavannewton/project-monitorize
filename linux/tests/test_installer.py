@@ -226,9 +226,28 @@ printf '%s\n' "${CONFIG_HOME}" "${DESKTOP_DIR}" "${ICON_DIR}"
             [
                 "/tmp/monitorize-config",
                 "/tmp/monitorize-data/applications",
-                "/tmp/monitorize-data/icons/hicolor/192x192/apps",
+                "/tmp/monitorize-data/icons/hicolor/512x512/apps",
             ],
         )
+
+    def test_nixos_input_rule_uses_store_resident_acl_helper(self):
+        module = (ROOT / 'flake.nix').read_text()
+        self.assertIn('OPTIONS+="static_node=uinput"', module)
+        self.assertIn('RUN+="${inputAccess}"', module)
+        self.assertIn('${lib.getLib pkgs.acl}/lib', module)
+        self.assertIn('-I ${./linux/monitorize/platform/input_access.py}', module)
+
+    def test_native_network_and_capture_tools_are_runtime_dependencies(self):
+        packaging = Path(__file__).resolve().parents[2] / "packaging"
+        rpm = (packaging / "rpm/monitorize.spec").read_text()
+        for dependency in ("iptables", "libcap", "pipewire"):
+            self.assertIn(f"Requires:       {dependency}\n", rpm)
+        controls = list((packaging / "deb").glob("*/debian/control"))
+        self.assertTrue(controls)
+        for control in controls:
+            runtime = control.read_text().split("Package: monitorize\n", 1)[1]
+            for dependency in ("iptables", "pipewire-bin"):
+                self.assertIn(f"         {dependency},", runtime, str(control))
 
     def test_desktop_exec_quote_escapes_reserved_path_characters(self):
         value = '/tmp/a\\b$c`d%e"f'
@@ -488,6 +507,10 @@ exit 0
             self.assertTrue((fixture / "config/monitorize/sunshine-1/sunshine.conf").is_file())
             desktop_entry = fixture / "data/applications/monitorize.desktop"
             self.assertTrue(desktop_entry.is_file())
+            source_helper = desktop_entry.with_name("monitorize-source-kde-virtual-output.desktop")
+            self.assertIn("X-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1", source_helper.read_text())
+            old_helper = desktop_entry.with_name("monitorize-kde-virtual-output.desktop")
+            old_helper.write_bytes(source_helper.read_bytes())
             if validator := shutil.which("desktop-file-validate"):
                 validation = subprocess.run(
                     [validator, desktop_entry],
@@ -507,6 +530,7 @@ exit 0
                 check=False,
             )
             self.assertEqual(cuda_on_result.returncode, 0, cuda_on_result.stderr)
+            self.assertFalse(old_helper.exists())
             self.assertIn("CUDA enabled", cuda_on_result.stdout)
             cmake_log = (fixture / "cmake.log").read_text()
             self.assertIn("-DSUNSHINE_ENABLE_CUDA=ON", cmake_log)

@@ -219,9 +219,12 @@ def run_portal_virtual_display(slot, width, height, fps):
                     if error_detail else
                     " KWin 6.8 or newer is required for this portal resize."
                 )
-                raise RuntimeError(
-                    f"KDE did not apply the requested virtual display size "
-                    f"{width}x{height}.{reason}"
+                if stopping:
+                    return 1
+                print(
+                    f"[Headless] KDE declined {width}x{height}.{reason} "
+                    f"Using the portal size {actual_width}x{actual_height}.",
+                    file=sys.stderr, flush=True,
                 )
         else:
             print(

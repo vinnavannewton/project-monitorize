@@ -110,7 +110,7 @@ def _flatpak_host_verify():
     """Run passive host monitorize-vkms verification through flatpak-spawn."""
     installed = None
     try:
-        prefix = _flatpak_host_prefix()
+        prefix = [*_flatpak_host_prefix(), '/usr/bin/env', '-u', 'PYTHONPATH', '-u', 'PYTHONHOME', '-u', 'VIRTUAL_ENV']
         probe_script = (
             "import json, os, shutil, subprocess\n"
             "from pathlib import Path\n"
@@ -271,6 +271,10 @@ def _parse_distro_family(os_release_text):
 
 def _classify_kernel_flavor(kernel, distro_family):
     lower = kernel.lower()
+    manjaro = re.fullmatch(r'(\d+)\.(\d+)\.\d+-\d+-manjaro', lower)
+    if manjaro and distro_family in ('arch', 'unknown'):
+        package = f'linux{manjaro[1]}{manjaro[2]}-headers'
+        return ('manjaro', True, package, f'sudo pacman -S --needed {package}')
     cachyos_match = _CACHYOS_RE.search(lower)
     if cachyos_match:
         subflavor = cachyos_match.group('subflavor') or ''
@@ -314,11 +318,7 @@ def _build_kernel_headers_info(kernel, *, makefile_present, headers_present, os_
     distro_family = _parse_distro_family(os_release_text)
     flavor, recognized, header_package, install_command = _classify_kernel_flavor(kernel, distro_family)
     headers_path = f'/lib/modules/{kernel}/build/Makefile'
-    rebuild_command = 'sudo monitorize-vkms rebuild'
-    dkms_rebuild = (
-        f'sudo dkms install -m monitorize-vkms -v {shlex.quote(version)} -k {shlex.quote(kernel)}'
-        if version else f'sudo dkms install -m monitorize-vkms -k {shlex.quote(kernel)}'
-    )
+    rebuild_command = f'sudo monitorize-vkms rebuild --kernel {shlex.quote(kernel)}'
     if headers_present:
         message = f'Kernel headers found for {kernel} ({headers_path}).'
     elif recognized:
@@ -326,7 +326,7 @@ def _build_kernel_headers_info(kernel, *, makefile_present, headers_present, os_
         message = (
             f'Kernel headers for {kernel} were {reason} ({headers_path}). '
             f'Install matching headers with: {install_command} '
-            f'— then rebuild with: {rebuild_command} (or {dkms_rebuild}) and reboot.'
+            f'— then rebuild with: {rebuild_command} and reboot.'
         )
     else:
         reason = 'incomplete' if status == 'incomplete' else 'not found'
@@ -334,7 +334,7 @@ def _build_kernel_headers_info(kernel, *, makefile_present, headers_present, os_
             f'No matching kernel headers were found for custom kernel {kernel} '
             f'({headers_path} is {reason}). '
             f'Install matching headers for your custom kernel, then run DKMS rebuild: '
-            f'{rebuild_command} (or {dkms_rebuild}) and reboot.'
+            f'{rebuild_command} and reboot.'
         )
     return dict(
         kernel=kernel,
@@ -349,7 +349,7 @@ def _build_kernel_headers_info(kernel, *, makefile_present, headers_present, os_
         header_package=header_package,
         install_command=install_command,
         rebuild_command=rebuild_command,
-        dkms_rebuild_command=dkms_rebuild,
+        dkms_rebuild_command=rebuild_command,
         message=message,
     )
 

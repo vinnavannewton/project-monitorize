@@ -3,7 +3,7 @@
 import argparse
 import grp
 import hashlib
-import importlib.util
+import types
 import json
 import os
 from pathlib import Path
@@ -72,16 +72,24 @@ def source_read(relative,uid):
     finally:os.close(fd)
 
 
-def provider():
-    spec=importlib.util.spec_from_file_location('source_system_recovery',ROOT/'packaging/common/system_recovery.py')
-    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+def checked_module(name, relative, data):
+    # Execute the exact bytes validated through the directory descriptors.
+    module = types.ModuleType(name)
+    module.__file__ = str(ROOT / relative)
+    exec(compile(data, module.__file__, 'exec'), module.__dict__)
     return module
 
 
+def provider(uid):
+    relative = 'packaging/common/system_recovery.py'
+    data = source_read(relative, uid)
+    return checked_module('source_system_recovery', relative, data), data
+
+
 def bootstrap(uid):
-    recovery=provider()
+    recovery, recovery_data = provider(uid)
     files={Path('/usr/libexec/monitorize/monitorize-system-setup'):(source_read('packaging/common/monitorize-system-setup',uid),0o755),
-           Path('/usr/libexec/monitorize/system_recovery.py'):(source_read('packaging/common/system_recovery.py',uid),0o644),
+           Path('/usr/libexec/monitorize/system_recovery.py'):(recovery_data,0o644),
            Path('/usr/libexec/monitorize/setup_state.py'):(source_read('linux/monitorize/platform/setup_state.py',uid),0o644),
            Path('/usr/libexec/monitorize/input_access.py'):(source_read('linux/monitorize/platform/input_access.py',uid),0o644),
            Path('/usr/libexec/monitorize/firewall_policy.py'):(source_read('linux/monitorize/platform/firewall_policy.py',uid),0o644),
@@ -158,8 +166,9 @@ def repair_cache(uid,gid):
     finally:os.close(descriptor)
 
 
-def cleanup_legacy():
-    recovery=provider();existing=[]
+def cleanup_legacy(uid):
+    recovery, _ = provider(uid)
+    existing=[]
     for path in LEGACY:
         if not path.exists() and not path.is_symlink():continue
         if recovery.owner(path):raise ValueError('Legacy path is package owned and was preserved.')
@@ -191,18 +200,20 @@ def main():
         if args.action.startswith('uninstall-'):
             # Validate the fixed source helper before loading it under the
             # already authorized caller-owned checkout boundary.
-            source_read('scripts/uninstall-source.py',user.pw_uid)
-            spec=importlib.util.spec_from_file_location('source_uninstall',ROOT/'scripts/uninstall-source.py')
-            uninstaller=importlib.util.module_from_spec(spec);spec.loader.exec_module(uninstaller)
+            relative = 'scripts/uninstall-source.py'
+            uninstaller = checked_module('source_uninstall', relative, source_read(relative, user.pw_uid))
             result=uninstaller.system_cleanup(user.pw_uid,args.action.removeprefix('uninstall-'))
         else:
-            result=bootstrap(user.pw_uid) if args.action=='bootstrap' else repair_cache(user.pw_uid,user.pw_gid) if args.action=='cache' else cleanup_legacy()
+            result=bootstrap(user.pw_uid) if args.action=='bootstrap' else repair_cache(user.pw_uid,user.pw_gid) if args.action=='cache' else cleanup_legacy(user.pw_uid)
         if args.helper_args:
             if args.action!='bootstrap':raise ValueError('Only bootstrap can continue system setup.')
             options=args.helper_args[1:] if args.helper_args[0]=='--' else args.helper_args
             command=['/usr/bin/python3','-I','/usr/libexec/monitorize/monitorize-system-setup',*options]
             completed=subprocess.run(command,capture_output=True,text=True,check=False)
-            print(completed.stdout.strip());return completed.returncode
+            if completed.stderr:
+                print(completed.stderr, file=sys.stderr, end='')
+            print(completed.stdout.strip())
+            return completed.returncode
         print(json.dumps(result));return 0
     except (OSError,RuntimeError,ValueError,KeyError,ImportError,subprocess.SubprocessError) as error:
         print(json.dumps(dict(success=False,message=str(error))));return 1

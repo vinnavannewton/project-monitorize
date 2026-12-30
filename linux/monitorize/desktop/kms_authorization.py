@@ -12,7 +12,7 @@ from monitorize.platform.system_setup import (
     vkms_authorization_command,
     parse_system_setup_result,
 )
-from monitorize.platform.monitorize_vkms_dbus import MonitorizeVkmsClient
+from monitorize.platform.monitorize_vkms_dbus import MonitorizeVkmsClient, VkmsServiceUnavailableError
 
 
 def capture_requirements(bundle, desktop, remote=False):
@@ -136,7 +136,11 @@ class KmsAuthorization(QObject):
     def _vkms_enabled():
         client = MonitorizeVkmsClient()
         try:
-            return client.get_authorization_state()["unattended_enabled"]
+            try:
+                state = client.get_authorization_state()
+            except VkmsServiceUnavailableError:
+                state = client.get_authorization_state()
+            return state["unattended_enabled"]
         finally:
             client.close()
 

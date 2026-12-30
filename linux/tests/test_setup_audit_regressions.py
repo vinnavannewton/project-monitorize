@@ -1,5 +1,6 @@
 """First-run audit regressions: independent actions and truthful completion."""
 import contextlib
+import stat
 import io
 import json
 import runpy
@@ -19,6 +20,26 @@ ROOT = Path(__file__).resolve().parents[2]
 class AuditRegressions(unittest.TestCase):
     def helper(self):
         return runpy.run_path(str(ROOT/'packaging/common/monitorize-system-setup'))
+
+    def test_vkms_authorization_checks_every_ancestor_before_execution(self):
+        validate = self.helper()['validate_host_authorization']
+        binary = Path('/usr/libexec/monitorize-vkms/monitorize-vkms-authorization')
+
+        def metadata(path):
+            mode = stat.S_IFREG | 0o755 if path == binary else stat.S_IFDIR | 0o755
+            return SimpleNamespace(st_uid=0, st_mode=mode, st_nlink=1)
+
+        with patch.object(Path, 'lstat', metadata):
+            validate(binary)
+        for target in (binary, *binary.parents):
+            for mode in (stat.S_IFLNK | 0o755, stat.S_IFDIR | 0o777):
+                def unsafe(path):
+                    info = metadata(path)
+                    if path == target:
+                        info.st_mode = mode
+                    return info
+                with patch.object(Path, 'lstat', unsafe), self.assertRaises(ValueError):
+                    validate(binary)
 
     def test_unmanaged_legacy_rules_are_not_mistaken_for_no_firewall(self):
         function = self.helper()['enable_firewall']; glob = function.__globals__

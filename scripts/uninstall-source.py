@@ -121,6 +121,7 @@ def user_targets(mode, *, home=None, environment=None, repository=ROOT):
             'systemd/user/default.target.wants/' + CONTROLLER,
         ))
     for data in roots['DATA']:
+        paths.append(data / 'applications' / 'monitorize-source-kde-virtual-output.desktop')
         for app in ('monitorize', 'monitorize-udp'):
             paths.extend((data / 'applications' / (app + '.desktop'),
                           data / 'applications' / (app + '-kde-virtual-output.desktop')))

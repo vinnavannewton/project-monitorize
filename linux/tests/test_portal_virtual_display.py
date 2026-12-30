@@ -141,12 +141,14 @@ class PortalVirtualDisplayTest(unittest.TestCase):
         emit.assert_not_called()
         portal.OpenPipeWireRemote.assert_not_called()
 
-    def test_failed_resize_does_not_report_ready_and_cleans_up(self):
+    def test_failed_resize_reports_actual_portal_size_and_cleans_up(self):
         result, emit, _, session, close, _, negotiator = self.run_portal(
             negotiated="", negotiator_exit=1
         )
-        self.assertEqual(result, 1)
-        emit.assert_not_called()
+        self.assertEqual(result, 0)
+        emit.assert_called_once()
+        event = emit.call_args.args[0]
+        self.assertEqual((event['width'], event['height']), (1920, 1080))
         session.Close.assert_called_once()
         self.assertEqual([call.args[0] for call in close.call_args_list], [100, 99])
         negotiator.stdout.close.assert_called_once()

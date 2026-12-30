@@ -309,6 +309,7 @@ fi
 %post
 %udev_rules_update
 /usr/sbin/modprobe uinput >/dev/null 2>&1 || :
+/usr/bin/udevadm trigger --action=change --subsystem-match=misc --sysname-match=uinput >/dev/null 2>&1 || :
 %firewalld_reload
 
 %postun

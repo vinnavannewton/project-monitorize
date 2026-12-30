@@ -8,6 +8,10 @@ import secrets
 from .supervisor import Supervisor
 
 
+class DesktopSeatOwned(PermissionError):
+    """A graphical login took ownership during a boot control request."""
+
+
 class HandoffService:
     def __init__(self,uid,sessions,units,*,journal=None,profile_variant='native'):
         self.model=Supervisor(uid);self.sessions=sessions;self.units=units;self.epoch=secrets.token_hex(16)
@@ -209,7 +213,7 @@ class HandoffService:
                 raise ValueError('Invalid boot pause request.')
             snapshot = self.sessions.snapshot()
             if session_target(snapshot['sessions'], uid)[0] != 'greeter':
-                raise PermissionError('A desktop session now owns the seat.')
+                raise DesktopSeatOwned('A desktop session now owns the seat.')
             if self.journal is not None:
                 self.journal.save_boot_pause(paused)
             self.model.boot_paused = paused

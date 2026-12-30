@@ -46,6 +46,18 @@ class HostConfigTest(unittest.TestCase):
         self.assertEqual(settings.load_display_settings()["fps"], "75")
         self.assertFalse(host_config.reload_config()["changed"])
 
+    def test_reload_accepts_an_older_editor_base_missing_a_new_option(self):
+        base = self.read()
+        del base["general"]["display_idle_timeout_seconds"]
+        store = settings._get_settings()
+        store.setValue(host_config._EDITOR_BASE, json.dumps(base))
+        store.sync()
+        document = self.read()
+        document["general"]["theme_mode"] = "dark"
+        self.write(document)
+        host_config.reload_config()
+        self.assertEqual(host_config._snapshot()["general"]["theme_mode"], "dark")
+
     def test_invalid_edit_preserves_last_accepted_settings(self):
         old_revision = host_config.saved_revision()
         document = self.read()

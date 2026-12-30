@@ -131,6 +131,8 @@ def _boot_rpc(method, *args):
         finally:
             bus.close()
     except dbus.DBusException as exc:
+        if method == 'SetBootPaused' and exc.get_dbus_name() == NAME + '.DesktopActive':
+            raise RuntimeError('A desktop session now owns the seat. Use Monitorize in that session.') from exc
         raise RuntimeError('Remote-login control is unavailable. Check monitorize boot status and the installed host service.') from exc
     return verified(result)
 

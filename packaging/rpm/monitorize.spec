@@ -93,7 +93,10 @@ BuildRequires:  wayland-protocols-devel
 Requires:       /usr/sbin/usermod
 Requires:       /usr/sbin/groupadd
 Requires:       /usr/bin/getfacl
+Requires:       iptables
+Requires:       libcap
 Requires:       nftables
+Requires:       pipewire
 Requires:       wlr-randr
 Requires:       xrandr
 Requires:       avahi
@@ -321,6 +324,7 @@ fi
 %post
 %udev_rules_update
 /usr/sbin/modprobe uinput >/dev/null 2>&1 || :
+/usr/bin/udevadm trigger --action=change --subsystem-match=misc --sysname-match=uinput >/dev/null 2>&1 || :
 %firewalld_reload
 
 

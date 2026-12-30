@@ -164,9 +164,9 @@ python3Packages.buildPythonApplication rec {
     EOF
 
     # Icon
-    mkdir -p "$out/share/icons/hicolor/192x192/apps"
+    mkdir -p "$out/share/icons/hicolor/512x512/apps"
     cp monitorize/assets/monitorize_desktop_logo.png \
-       "$out/share/icons/hicolor/192x192/apps/monitorize.png"
+       "$out/share/icons/hicolor/512x512/apps/monitorize.png"
 
     runHook postInstall
   '';

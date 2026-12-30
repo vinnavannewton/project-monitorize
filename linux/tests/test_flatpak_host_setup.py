@@ -69,6 +69,16 @@ class FlatpakManifestParityTests(unittest.TestCase):
 
 
 class FlatpakHostSetupCommandTests(unittest.TestCase):
+    def test_external_host_support_preserves_original_installer_guidance(self):
+        from monitorize.platform import flatpak_remote_login as client
+        external = dict(reason='host_support_external', message='Use the original installer.')
+        with patch.object(client, '_boot_bundle_entry', return_value='/bundle/bootstrap.py'), \
+             patch.object(client, '_invoke', side_effect=[dict(available=False, success=True), external]):
+            status = client.setup_status()
+        self.assertEqual(status['reason'], 'host_support_external')
+        self.assertEqual(status['live_message'], external['message'])
+        self.assertFalse(status['available'])
+
     def test_clean_flatpak_installs_bundled_boot_support_in_one_authorized_call(self):
         from monitorize.platform import flatpak_remote_login
 
@@ -196,24 +206,20 @@ class FlatpakHostSetupCommandTests(unittest.TestCase):
 
     def test_input_status_queries_host_group_membership_inside_flatpak(self):
         def fake_run(cmd, **_kwargs):
-            if cmd[-3:] == ["getent", "group", "monitorize-input"]:
-                return subprocess.CompletedProcess(cmd, 0, "monitorize-input:x:988:alice\n", "")
-            if cmd[-2:] == ["id", "-un"]:
-                return subprocess.CompletedProcess(cmd, 0, "alice\n", "")
-            if cmd[-2:] == ["id", "-G"]:
-                return subprocess.CompletedProcess(cmd, 0, "1000 10\n", "")
-            if "/usr/bin/python3" in cmd and cmd[-1] == "988":
-                return subprocess.CompletedProcess(cmd, 0, "", "")
-            return subprocess.CompletedProcess(cmd, 1, "", "")
+            self.assertIn("grp.getgrnam('monitorize-input')", cmd[-1])
+            self.assertIn("os.stat('/dev/uinput')", cmd[-1])
+            compile(cmd[-1], '<host-input>', 'exec')
+            return subprocess.CompletedProcess(cmd, 0, "[988, false, true]", "")
 
         # Sandbox /dev/uinput reports bwrap overflowgid 65534; host probe must be used.
         fake_stat = MagicMock(st_mode=0o020660, st_gid=65534)
         with patch.object(system_setup, "_is_flatpak", return_value=True), \
              patch.object(system_setup.shutil, "which", return_value="/usr/bin/flatpak-spawn"), \
-             patch.object(system_setup.subprocess, "run", side_effect=fake_run), \
+             patch.object(system_setup.subprocess, "run", side_effect=fake_run) as probe, \
              patch.object(system_setup.os, "stat", return_value=fake_stat), \
              patch.object(system_setup.os, "access", return_value=False):
             status = system_setup._input_status()
+        probe.assert_called_once()
         self.assertTrue(status["input_configured"])
         self.assertFalse(status["input_ready"])
         self.assertTrue(status["logout_required"])
@@ -365,6 +371,8 @@ class FlatpakFirewallScopeAndVkmsTests(unittest.TestCase):
         self.assertEqual(status["state"], "working")
         self.assertEqual(status["version"], "0.14.0")
         self.assertTrue(all(cmd[:3] == ["/usr/bin/flatpak-spawn", "--host", "--directory=/"] for cmd in calls))
+        for cmd in calls:
+            self.assertEqual(cmd[3:10], ['/usr/bin/env', '-u', 'PYTHONPATH', '-u', 'PYTHONHOME', '-u', 'VIRTUAL_ENV'])
 
     def test_vkms_verify_preserves_installed_true_on_flatpak_error(self):
         meta = json.dumps({
@@ -435,6 +443,13 @@ class FlatpakKmsBridgeStatusAndCaptureTests(unittest.TestCase):
             ),
             (
                 json.dumps({"binary": "/usr/local/libexec/monitorize/monitorize-kms-bridge", "uid": 0, "mode": 0o750, "executable": False, "cap_ok": True, "cap_err": "", "sha256": expected_hash}),
+                "logout_required",
+                False,
+            ),
+            (
+                json.dumps({"binary": "/usr/local/libexec/monitorize/monitorize-kms-bridge", "uid": 0, "mode": 0o750,
+                            "executable": True, "cap_ok": True, "runtime_ready": False, "session_group_pending": True,
+                            "sha256": expected_hash}),
                 "logout_required",
                 False,
             ),
@@ -1052,6 +1067,24 @@ class KmsBridgeWireProtocolTests(unittest.TestCase):
         payload = json.loads(non_root.stdout)
         self.assertFalse(payload["success"])
         self.assertIn("root privileges", payload["message"].lower())
+
+    def test_flatpak_setup_can_authorize_only_the_installed_host_vkms_helper(self):
+        import runpy
+        self.assertTrue(system_setup._is_flatpak_supported_arguments(['--input', '--unattended-vkms']))
+        host = runpy.run_path(str(ROOT / "packaging/flatpak/monitorize-flatpak-host-setup"))
+        authorize = host['authorize_vkms']
+        response = json.dumps(dict(success=True, unattended_enabled=True, message='Enabled'))
+        with patch.dict(authorize.__globals__, ensure_root_directory=MagicMock(return_value=True),
+                        run=MagicMock(return_value=response)), patch.object(Path, 'exists', return_value=True), \
+             patch.object(Path, 'lstat', return_value=os.stat_result((0o100755, 1, 1, 1, 0, 0, 0, 0, 0, 0))):
+            self.assertEqual(authorize(), 'Enabled')
+            authorize.__globals__['run'].assert_called_once_with([
+                '/usr/bin/python3', '-I', '/usr/libexec/monitorize-vkms/monitorize-vkms-authorization', 'enable'])
+        execute = MagicMock()
+        with patch.dict(authorize.__globals__, ensure_root_directory=MagicMock(return_value=False),
+                        run=execute), self.assertRaises(RuntimeError):
+            authorize()
+        execute.assert_not_called()
 
     def test_host_setup_install_kms_bridge_requires_sha256_file(self):
         import importlib.machinery

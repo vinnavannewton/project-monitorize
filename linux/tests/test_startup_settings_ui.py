@@ -196,6 +196,7 @@ with tempfile.TemporaryDirectory() as d:
             status.return_value={'available':True,'live_available':True,'enabled':False,'supported':True}
             # Source repair runs asynchronously through the coordinator; no live helper is invoked.
             with patch('monitorize.platform.remote_login_repair.repair_options',return_value={'repair_kind':'source','repair_message':'Repair','repair_needed':True}), patch('monitorize.platform.remote_login_repair.repair_remote_login',return_value={'success':True,'message':'Repaired'}) as repair, patch('monitorize.platform.sunshine_service.is_sunshine_running',return_value=False):
+                backend._finish_remote_repair_options(dict(repair_kind='source', repair_message='Repair', repair_needed=True))
                 backend.repairRemoteLogin()
                 for _ in range(20):
                     settle()
@@ -208,6 +209,7 @@ with tempfile.TemporaryDirectory() as d:
                 page.setProperty('settingsError','Package managed')
                 e=QQmlExpression(qmlContext(page),page,'page.refreshStartup()');e.evaluate();settle()
                 assert not page.findChild(QObject,'repairRemoteLoginButton').property('visible')
+                backend._finish_remote_repair_options(dict(repair_kind='', repair_message='Package managed'))
                 backend.repairRemoteLogin();settle()
                 repair.assert_not_called()
                 assert not backend.remoteLoginSetupBusy
@@ -336,6 +338,7 @@ with tempfile.TemporaryDirectory() as d:
             page.setProperty('loginAfterBootDisable',1)
             backend.remoteLoginSetupFinished.emit({'success':True});settle()
             assert login_state[0] and login.property('checked') and not primary.property('enabled')
+            assert not page.findChild(QObject, 'rerunRemoteLoginSetup').property('enabled')
             isolated_settings.save_startup_feedback({'success':False,'message':'Authorization failed'})
             e=QQmlExpression(qmlContext(page),page,'refreshStartup()');e.evaluate();settle()
             assert login.property('checked') and prop('startupError')=='Authorization failed'

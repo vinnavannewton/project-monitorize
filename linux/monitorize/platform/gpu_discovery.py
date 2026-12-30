@@ -8,7 +8,6 @@ import os
 import re
 import shutil
 import subprocess
-from functools import lru_cache
 from pathlib import Path
 
 
@@ -51,14 +50,18 @@ def _run(command: list[str]) -> str:
     return f"{result.stdout}\n{result.stderr}"
 
 
-def _nvidia_smi(*args: str) -> str:
-    command = ["nvidia-smi", *args]
+def _host_probe(*args: str) -> str:
+    command = list(args)
     if os.path.isfile("/.flatpak-info"):
         spawn = shutil.which("flatpak-spawn")
         if not spawn:
             return ""
         command = [spawn, "--host", "--directory=/", *command]
     return _run(command)
+
+
+def _nvidia_smi(*args: str) -> str:
+    return _host_probe("nvidia-smi", *args)
 
 
 def _render_nodes_by_pci() -> dict[str, str]:
@@ -90,12 +93,11 @@ def _vaapi_name(output: str, render_node: str) -> str:
     return Path(render_node).name
 
 
-@lru_cache(maxsize=1)
 def discover_vaapi_h264_gpus() -> tuple[dict, ...]:
     """Return VA-API render nodes exposing an H.264 encode entry point."""
     devices = []
     for pci_id, render_node in sorted(_render_nodes_by_pci().items()):
-        output = _run(["vainfo", "--display", "drm", "--device", render_node])
+        output = _host_probe("vainfo", "--display", "drm", "--device", render_node)
         if not _H264_VAAPI_ENCODE.search(output):
             continue
         name = _vaapi_name(output, render_node)
@@ -110,7 +112,6 @@ def discover_vaapi_h264_gpus() -> tuple[dict, ...]:
     return tuple(devices)
 
 
-@lru_cache(maxsize=1)
 def discover_nvidia_h264_gpus() -> tuple[dict, ...]:
     """Return NVIDIA devices whose driver reports an NVENC engine.
 

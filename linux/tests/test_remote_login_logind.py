@@ -153,6 +153,19 @@ class ConsoleScopeTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             LogindSessions(self.bus(),cgroup_reader=lambda pid:(self.prefix+self.scope).replace('1000','1001')).authenticate(':1.50',1000)
 
+    def test_desktop_takeover_is_distinct_from_other_denials(self):
+        from monitorize.remote_login.service import DesktopSeatOwned
+        from monitorize.remote_login.dbus_service import ExportedService, DesktopActive, Rejected
+
+        def denied(error):
+            raise error
+
+        with self.assertRaises(DesktopActive):
+            ExportedService._invoke(None, denied, DesktopSeatOwned())
+        with self.assertRaises(Rejected) as failure:
+            ExportedService._invoke(None, denied, PermissionError('private reason'))
+        self.assertNotIn('private reason', str(failure.exception))
+
     def test_authentication_failures_have_a_distinct_dbus_error(self):
         from monitorize.remote_login.logind import CallerAuthenticationError
         from monitorize.remote_login.dbus_service import ExportedService,AuthenticationFailed

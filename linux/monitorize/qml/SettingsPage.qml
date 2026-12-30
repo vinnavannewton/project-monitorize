@@ -402,7 +402,7 @@ Item {
                     Layout.minimumWidth: 0
                     text: "Re-run start at boot setup"
                     visible: page.bootStatus.supported === true && page.bootStatus.repair_kind !== "source"
-                    enabled: !backend.remoteLoginSetupBusy && !backend.sessionBusy && page.startupMode !== 0
+                    enabled: !backend.remoteLoginSetupBusy && !backend.sessionBusy && page.startupMode === 2
                         && page.bootStatus.available && page.bootStatus.supported && page.bootStatus.live_available === true
                     onClicked: {
                         page.pendingBootAction = 1

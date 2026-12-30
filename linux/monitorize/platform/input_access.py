@@ -5,6 +5,7 @@ kernel uinput node is changed. The ACL mask may need widening for our group;
 normalize unrelated masked entries first so their effective access cannot grow.
 """
 import ctypes
+import errno
 import fcntl
 from functools import lru_cache
 import grp
@@ -154,7 +155,17 @@ def device_group_ready(node, gid):
         return False
     try:
         return group_has_access(read_acl('/dev/uinput'), node.st_gid, gid)
-    except (OSError, ValueError):
+    except OSError:
+        # With an extended ACL the group mode bits represent its mask.
+        # Use those bits only after proving the device has no access ACL.
+        if node.st_gid != gid or node.st_mode & 0o060 != 0o060:
+            return False
+        try:
+            os.getxattr('/dev/uinput', 'system.posix_acl_access', follow_symlinks=False)
+        except OSError as error:
+            return error.errno in (errno.ENODATA, errno.EOPNOTSUPP)
+        return False
+    except ValueError:
         return False
 
 

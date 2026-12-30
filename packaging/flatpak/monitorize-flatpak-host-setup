@@ -143,6 +143,20 @@ def load_asset_module(assets_dir: Path, name: str):
     return module
 
 
+def authorize_vkms():
+    helper = Path("/usr/libexec/monitorize-vkms/monitorize-vkms-authorization")
+    if not ensure_root_directory(helper.parent) or not helper.exists():
+        raise RuntimeError("Install or upgrade monitorize-vkms on the host first.")
+    info = helper.lstat()
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+            or info.st_mode & 0o022 or not info.st_mode & 0o100):
+        raise ValueError("Unsafe VKMS authorization helper.")
+    result = json.loads(run(["/usr/bin/python3", "-I", str(helper), "enable"]))
+    if not result.get("success") or result.get("unattended_enabled") is not True:
+        raise RuntimeError(result.get("message") or "Could not verify VKMS authorization.")
+    return result["message"]
+
+
 def ensure_root_directory(directory: Path, *, create: bool = False) -> bool:
     """Check each ancestor without following symlinks and optionally create missing directories."""
     missing: list[Path] = []
@@ -557,6 +571,7 @@ def write_setup_receipt(username: str, result: dict) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Configure host permissions for Monitorize Flatpak.")
     parser.add_argument("--assets-dir", default=str(Path(__file__).resolve().parent))
+    parser.add_argument("--unattended-vkms", action="store_true")
     parser.add_argument("--input", action="store_true", help="Configure /dev/uinput and monitorize-input group")
     parser.add_argument("--firewall", action="store_true", help="Allow Monitorize through an active firewall")
     parser.add_argument("--firewall-zone", action="append", help="Explicit firewalld network scope")
@@ -580,7 +595,7 @@ def main() -> int:
         len(args.request_id) != 32 or any(char not in "0123456789abcdef" for char in args.request_id)
     ):
         parser.error("Invalid setup request identity.")
-    setup = args.input or args.firewall or args.kms_bridge
+    setup = args.input or args.firewall or args.kms_bridge or args.unattended_vkms
     if sum((bool(setup), args.remove_kms_bridge, args.recover_networkmanager, args.install_boot_support)) != 1:
         parser.error("Select one host setup operation.")
     if os.geteuid() != 0:
@@ -620,6 +635,8 @@ def main() -> int:
 
         logout_required = False
         selected = []
+        if args.unattended_vkms:
+            selected.append(("vkms", authorize_vkms))
         if args.input:
             def configure_input():
                 nonlocal logout_required

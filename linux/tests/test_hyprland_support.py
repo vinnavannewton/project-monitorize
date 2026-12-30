@@ -347,17 +347,17 @@ class HyprlandSupportTest(unittest.TestCase):
             return_value=[
                 "HEADLESS-2", "HEADLESS-old", "HEADLESS-17",
                 "Monitorize-1", "Monitorize-old", "Monitorize-20-extra",
-                "Monitorize-2",
+                "Monitorize-2", "Monitorize-independent-3", "Monitorize-independent-old",
             ]
         )
         controller._remove_hyprland_output = Mock(return_value=True)
 
         removed = controller.remove_stagnant_virtual_displays()
 
-        self.assertEqual(removed, 4)
+        self.assertEqual(removed, 5)
         self.assertEqual(
             [call.args[0] for call in controller._remove_hyprland_output.call_args_list],
-            ["HEADLESS-17", "HEADLESS-2", "Monitorize-1", "Monitorize-2"],
+            ["HEADLESS-17", "HEADLESS-2", "Monitorize-1", "Monitorize-2", "Monitorize-independent-3"],
         )
 
     @patch("monitorize.platform.display_controller.subprocess.run")

@@ -1,5 +1,6 @@
 """Exercise real POSIX ACLs without touching the host's input devices."""
 import os
+import errno
 from pathlib import Path
 import stat
 import tempfile
@@ -56,6 +57,18 @@ class InputAccessTests(unittest.TestCase):
             permissions = effective_entries(access.read_acl(fd=stream.fileno()))
         self.assertEqual(permissions[(access.USER, 32003)], 6)
         self.assertEqual(permissions[(access.USER, 32004)], 0)
+
+    def test_group_mode_fallback_requires_absent_extended_acl(self):
+        node = os.stat_result((stat.S_IFCHR | 0o660, 1, 1, 1, 0, 32001, 0, 0, 0, 0))
+        with patch.object(access, 'read_acl', side_effect=OSError('libacl missing')), \
+             patch.object(os, 'getxattr', side_effect=OSError(errno.ENODATA, 'no ACL')) as attr:
+            self.assertTrue(access.device_group_ready(node, 32001))
+            self.assertFalse(access.device_group_ready(node, 32002))
+            attr.side_effect = None
+            attr.return_value = b'extended ACL'
+            self.assertFalse(access.device_group_ready(node, 32001))
+            attr.side_effect = PermissionError(errno.EACCES, 'denied')
+            self.assertFalse(access.device_group_ready(node, 32001))
 
     def test_acl_mask_bits_do_not_prove_owning_group_access(self):
         rows = [(access.USER_OBJ, None, 6), (access.GROUP_OBJ, None, 0),

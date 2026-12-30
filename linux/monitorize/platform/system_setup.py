@@ -31,6 +31,7 @@ _FLATPAK_SETUP_FLAGS = frozenset((
     '--firewall-context',
     '--firewall-auto-zones',
     '--kms-bridge',
+    '--unattended-vkms',
     '--request-id',
 ))
 
@@ -237,49 +238,25 @@ def vkms_authorization_command(enabled):
     return [pkexec, '--disable-internal-agent', str(VKMS_AUTHORIZATION_HELPER), action], None
 
 
-def _flatpak_host_input_group() -> tuple[int | None, bool, bool]:
-    """Query host monitorize-input group and user enrollment via flatpak-spawn."""
+def _flatpak_input_status() -> tuple[int | None, bool, bool, bool]:
+    """Read host session groups and device access in one host process."""
     spawn = shutil.which('flatpak-spawn')
     if not spawn:
-        return None, False, False
-    try:
-        grp_res = subprocess.run(
-            [spawn, '--host', '--directory=/', 'getent', 'group', 'monitorize-input'],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5, check=False,
-        )
-        if grp_res.returncode != 0 or not grp_res.stdout.strip():
-            return None, False, False
-        parts = grp_res.stdout.strip().splitlines()[0].split(':')
-        if len(parts) < 4 or not parts[2].isdigit():
-            return None, False, False
-        group_gid = int(parts[2])
-        members = {m.strip() for m in parts[3].split(',') if m.strip()}
-
-        user_res = subprocess.run(
-            [spawn, '--host', '--directory=/', 'id', '-un'],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5, check=False,
-        )
-        username = user_res.stdout.strip() if user_res.returncode == 0 else ''
-        groups_res = subprocess.run(
-            [spawn, '--host', '--directory=/', 'id', '-G'],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5, check=False,
-        )
-        session_gids = {int(tok) for tok in groups_res.stdout.split() if tok.isdigit()} if groups_res.returncode == 0 else set()
-        current_member = group_gid in session_gids
-        configured = current_member or (bool(username) and username in members)
-        return group_gid, current_member, configured
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None, False, False
-
-
-def _flatpak_host_uinput_healthy(group_gid: int) -> bool:
-    """Inspect host /dev/uinput ownership, mode, and POSIX ACL via flatpak-spawn."""
-    spawn = shutil.which('flatpak-spawn')
-    if not spawn:
-        return False
+        return None, False, False, False
+    membership = (
+        "import grp, json, os, pwd, sys\n"
+        "try:\n"
+        "    group = grp.getgrnam('monitorize-input')\n"
+        "    user = pwd.getpwuid(os.getuid())\n"
+        "except KeyError:\n"
+        "    sys.exit(1)\n"
+        "gid = group.gr_gid\n"
+        "member = gid in {os.getgid(), *os.getgroups()}\n"
+        "configured = member or gid == user.pw_gid or user.pw_name in group.gr_mem\n"
+        "print(json.dumps([gid, member, configured]), flush=True)\n"
+    )
     probe = (
         "import os, shutil, stat, subprocess, sys\n"
-        "gid = int(sys.argv[1])\n"
         "try:\n"
         "    st = os.stat('/dev/uinput')\n"
         "except OSError:\n"
@@ -313,13 +290,16 @@ def _flatpak_host_uinput_healthy(group_gid: int) -> bool:
         "sys.exit(0 if (st.st_gid == gid and (st.st_mode & 0o060) == 0o060) else 1)\n"
     )
     try:
-        res = subprocess.run(
-            [spawn, '--host', '--directory=/', '/usr/bin/python3', '-I', '-c', probe, str(group_gid)],
+        result = subprocess.run(
+            [spawn, '--host', '--directory=/', '/usr/bin/python3', '-I', '-c', membership + probe],
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5, check=False,
         )
-        return res.returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+        gid, member, configured = json.loads(result.stdout)
+        if type(gid) is not int or gid < 0 or type(member) is not bool or type(configured) is not bool:
+            raise ValueError('Invalid host input group response.')
+        return gid, member, configured, result.returncode == 0
+    except (OSError, TypeError, ValueError, subprocess.TimeoutExpired):
+        return None, False, False, False
 
 
 def _input_status() -> dict[str, object]:
@@ -329,9 +309,7 @@ def _input_status() -> dict[str, object]:
     current_member = False
     in_flatpak = _is_flatpak()
     if in_flatpak:
-        group_gid, current_member, configured = _flatpak_host_input_group()
-        if group_gid is not None:
-            device_healthy = _flatpak_host_uinput_healthy(group_gid)
+        group_gid, current_member, configured, device_healthy = _flatpak_input_status()
     else:
         try:
             group = grp.getgrnam('monitorize-input')

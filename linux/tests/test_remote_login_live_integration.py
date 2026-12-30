@@ -31,6 +31,7 @@ class IntegratedLiveTests(unittest.TestCase):
             patch.object(helper,'_configfs_root',return_value=self.root),
             patch.object(helper,'_require_bootstrap',return_value=(self.root,self.connector)),
             patch.object(boot_runtime,'desktop_context',return_value='3'),
+            patch.object(helper, '_active_session', return_value=('3', {'XDG_SESSION_TYPE': 'wayland'})),
             patch.object(boot_runtime,'quiescent',side_effect=lambda uid:nullcontext())):
             self.stack.enter_context(context)
         self.boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip()
