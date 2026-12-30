@@ -208,9 +208,12 @@ class PlatformSetupTests(unittest.TestCase):
              patch.object(system_setup.subprocess,'run') as run:
             self.assertFalse(system_setup.apply_remote_login_setup(True)['success']);run.assert_not_called()
 
-    def test_remote_setup_page_no_longer_promises_reboot_for_enable(self):
-        page=Path(__file__).resolve().parents[1]/'monitorize/qml/RemoteLoginSetupPage.qml'
-        self.assertNotIn('Reboot after enabling',page.read_text())
+    def test_active_settings_page_offers_live_boot_setup_without_mandatory_reboot(self):
+        page = Path(__file__).resolve().parents[1] / 'monitorize/qml/SettingsPage.qml'
+        content = page.read_text()
+        self.assertIn('bootStartupRadio', content)
+        self.assertIn('Available now and after future boots.', content)
+        self.assertNotIn('Reboot after enabling', content)
 
 
 class PauseTests(unittest.TestCase):
