@@ -29,6 +29,7 @@
               name = nixpkgs.lib.getName pkg;
             in
             builtins.any (prefix: nixpkgs.lib.hasPrefix prefix name) [
+              "cccl"
               "cuda"
               "libcu"
               "libnpp"
