@@ -372,45 +372,45 @@ fi
 
 
 %changelog
-* Mon Dec 28 2026 Monitorize contributors <noreply@example.com> - 0.43.1-1
+* Mon Dec 28 2026 Monitorize contributors <me@vinnavan.com> - 0.43.1-1
 - Release Monitorize 0.43.1.
 
-* Mon Dec 28 2026 Monitorize contributors <noreply@example.com> - 0.43-1
+* Mon Dec 28 2026 Monitorize contributors <me@vinnavan.com> - 0.43-1
 - Release Monitorize 0.43.
 
-* Tue Dec 08 2026 Monitorize contributors <noreply@example.com> - 0.42-1
+* Tue Dec 08 2026 Monitorize contributors <me@vinnavan.com> - 0.42-1
 - Release Monitorize 0.42.
 
-* Sun Nov 15 2026 Monitorize contributors <noreply@example.com> - 0.41-1
+* Sun Nov 15 2026 Monitorize contributors <me@vinnavan.com> - 0.41-1
 - Release Monitorize 0.41.
 
-* Tue Nov 10 2026 Monitorize contributors <noreply@example.com> - 0.40-1
+* Tue Nov 10 2026 Monitorize contributors <me@vinnavan.com> - 0.40-1
 - Release Monitorize 0.40.
 
-* Tue Oct 27 2026 Monitorize contributors <noreply@example.com> - 0.34-1
+* Tue Oct 27 2026 Monitorize contributors <me@vinnavan.com> - 0.34-1
 - Release Monitorize 0.34.
 
-* Tue Oct 13 2026 Monitorize contributors <noreply@example.com> - 0.33.4-1
+* Tue Oct 13 2026 Monitorize contributors <me@vinnavan.com> - 0.33.4-1
 - Release Monitorize 0.33.4.
 
-* Sat Oct 10 2026 Monitorize contributors <noreply@example.com> - 0.33.3-1
+* Sat Oct 10 2026 Monitorize contributors <me@vinnavan.com> - 0.33.3-1
 - Release Monitorize 0.33.3.
 
-* Thu Oct 08 2026 Monitorize contributors <noreply@example.com> - 0.33.2-1
+* Thu Oct 08 2026 Monitorize contributors <me@vinnavan.com> - 0.33.2-1
 - Release Monitorize 0.33.2.
 
-* Sun Oct 04 2026 Monitorize contributors <noreply@example.com> - 0.33.1-1
+* Sun Oct 04 2026 Monitorize contributors <me@vinnavan.com> - 0.33.1-1
 - Release Monitorize 0.33.1.
 
-* Tue Sep 29 2026 Monitorize contributors <noreply@example.com> - 0.33-1
+* Tue Sep 29 2026 Monitorize contributors <me@vinnavan.com> - 0.33-1
 - Set current Monitorize package version to 0.33.
 - Support offline local rebuilds from a prepared dependency image and cached sources.
 
-* Mon Sep 21 2026 Monitorize contributors <noreply@example.com> - 0.39-1
+* Mon Sep 21 2026 Monitorize contributors <me@vinnavan.com> - 0.39-1
 - Release Monitorize 0.39 with compositor-native and VKMS virtual displays.
 
-* Mon Aug 24 2026 Monitorize contributors <noreply@example.com> - 0.2.8-2
+* Mon Aug 24 2026 Monitorize contributors <me@vinnavan.com> - 0.2.8-2
 - Load uinput during installation and request it automatically at boot.
 
-* Sun Aug 23 2026 Monitorize contributors <noreply@example.com> - 0.2.8-1
+* Sun Aug 23 2026 Monitorize contributors <me@vinnavan.com> - 0.2.8-1
 - Add the Fedora 44 package with the bundled Monitorize Sunshine fork.

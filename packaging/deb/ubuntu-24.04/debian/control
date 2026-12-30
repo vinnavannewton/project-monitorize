@@ -1,7 +1,7 @@
 Source: monitorize
 Section: utils
 Priority: optional
-Maintainer: Monitorize contributors <noreply@example.com>
+Maintainer: Monitorize contributors <me@vinnavan.com>
 Build-Depends: debhelper-compat (= 13),
                dh-python,
                dpkg-dev,

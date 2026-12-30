@@ -14,7 +14,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-MAINTAINER = "Monitorize contributors <noreply@example.com>"
+MAINTAINER = "Monitorize contributors <me@vinnavan.com>"
 DEB_CODENAMES = {
     "debian-trixie": "trixie",
     "ubuntu-24.04": "noble",

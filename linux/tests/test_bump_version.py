@@ -22,7 +22,7 @@ FILES = [
       ("debian-trixie", "ubuntu-24.04", "ubuntu-26.04")),
     "packaging/flatpak/com.vinnavan.monitorize.metainfo.xml",
 ]
-MAINTAINER = "Monitorize contributors <noreply@example.com>"
+MAINTAINER = "Monitorize contributors <me@vinnavan.com>"
 
 
 class BumpVersionTest(unittest.TestCase):

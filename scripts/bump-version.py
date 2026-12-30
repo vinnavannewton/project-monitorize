@@ -22,7 +22,7 @@ DEB_TARGETS = {
     "ubuntu-24.04": "noble",
     "ubuntu-26.04": "resolute",
 }
-MAINTAINER = "Monitorize contributors <noreply@example.com>"
+MAINTAINER = "Monitorize contributors <me@vinnavan.com>"
 
 
 class BumpError(Exception):

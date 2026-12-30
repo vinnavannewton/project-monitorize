@@ -360,47 +360,47 @@ fi
 %{_modulesloaddir}/monitorize.conf
 
 %changelog
-* Mon Dec 28 2026 Monitorize contributors <noreply@example.com> - 0.43.1-0
+* Mon Dec 28 2026 Monitorize contributors <me@vinnavan.com> - 0.43.1-0
 - Release Monitorize 0.43.1.
 
-* Mon Dec 28 2026 Monitorize contributors <noreply@example.com> - 0.43-0
+* Mon Dec 28 2026 Monitorize contributors <me@vinnavan.com> - 0.43-0
 - Release Monitorize 0.43.
 
-* Sun Dec 27 2026 Monitorize contributors <noreply@example.com> - 0.42-2
+* Sun Dec 27 2026 Monitorize contributors <me@vinnavan.com> - 0.42-2
 - Package revision 2: Rebuild with static Boost after openSUSE Tumbleweed Boost 1.93 upgrade
 
-* Tue Dec 08 2026 Monitorize contributors <noreply@example.com> - 0.42-0
+* Tue Dec 08 2026 Monitorize contributors <me@vinnavan.com> - 0.42-0
 - Release Monitorize 0.42.
 
-* Sun Nov 15 2026 Monitorize contributors <noreply@example.com> - 0.41-0
+* Sun Nov 15 2026 Monitorize contributors <me@vinnavan.com> - 0.41-0
 - Release Monitorize 0.41.
 
-* Tue Nov 10 2026 Monitorize contributors <noreply@example.com> - 0.40-0
+* Tue Nov 10 2026 Monitorize contributors <me@vinnavan.com> - 0.40-0
 - Release Monitorize 0.40.
 
-* Tue Oct 27 2026 Monitorize contributors <noreply@example.com> - 0.34-0
+* Tue Oct 27 2026 Monitorize contributors <me@vinnavan.com> - 0.34-0
 - Release Monitorize 0.34.
 
-* Tue Oct 13 2026 Monitorize contributors <noreply@example.com> - 0.33.4-0
+* Tue Oct 13 2026 Monitorize contributors <me@vinnavan.com> - 0.33.4-0
 - Release Monitorize 0.33.4.
 
-* Sat Oct 10 2026 Monitorize contributors <noreply@example.com> - 0.33.3-0
+* Sat Oct 10 2026 Monitorize contributors <me@vinnavan.com> - 0.33.3-0
 - Release Monitorize 0.33.3.
 
-* Thu Oct 08 2026 Monitorize contributors <noreply@example.com> - 0.33.2-0
+* Thu Oct 08 2026 Monitorize contributors <me@vinnavan.com> - 0.33.2-0
 - Release Monitorize 0.33.2.
 
-* Sun Oct 04 2026 Monitorize contributors <noreply@example.com> - 0.33.1-0
+* Sun Oct 04 2026 Monitorize contributors <me@vinnavan.com> - 0.33.1-0
 - Release Monitorize 0.33.1.
 
-* Tue Sep 29 2026 Monitorize contributors <noreply@example.com> - 0.33-0
+* Tue Sep 29 2026 Monitorize contributors <me@vinnavan.com> - 0.33-0
 - Set current Monitorize package version to 0.33.
 - Supply the legacy libxml2 ABI required by the CUDA installer on Tumbleweed.
 - Reuse cached CUDA, FFmpeg, and zypper downloads across local build attempts.
 - Add an offline --rebuild-offline mode using a prepared dependency image.
 
-* Mon Sep 21 2026 Monitorize contributors <noreply@example.com> - 0.39-0
+* Mon Sep 21 2026 Monitorize contributors <me@vinnavan.com> - 0.39-0
 - Release Monitorize 0.39 with compositor-native and VKMS virtual displays.
 
-* Mon Aug 24 2026 Monitorize contributors <noreply@example.com> - 0.2.8-0
+* Mon Aug 24 2026 Monitorize contributors <me@vinnavan.com> - 0.2.8-0
 - Add the openSUSE Tumbleweed package with the bundled Monitorize Sunshine fork.

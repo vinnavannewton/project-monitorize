@@ -33,7 +33,7 @@ TARGETS = {
         container_image="registry.fedoraproject.org/fedora:45", package_manager="dnf",
     ),
     "fedora-44": Target(
-        "Fedora 44 x86_64", "fedora-44", "x86_64", "rpm", "dist/rpm/fedora-44/x86_64",
+        "Fedora 44 x86_64", "fedora-44", "x86_64", "rpm", "dist/rpm/fedora-44/x86_64", cd_enabled=False,
         container_image="registry.fedoraproject.org/fedora:44", package_manager="dnf",
     ),
     "tumbleweed": Target(
