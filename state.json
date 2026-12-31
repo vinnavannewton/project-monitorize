@@ -254,13 +254,13 @@
       "repo_vkms": 2
     },
     "2026-12-29": {
-      "repo_arch": 0,
-      "repo_fedora": 0,
-      "repo_tumbleweed": 0,
-      "repo_apt": 0,
-      "repo_flatpak": 0,
-      "repo_monitorize": 0,
-      "repo_vkms": 0
+      "repo_arch": 1,
+      "repo_fedora": 3,
+      "repo_tumbleweed": 1,
+      "repo_apt": 3,
+      "repo_flatpak": 2,
+      "repo_monitorize": 7,
+      "repo_vkms": 3
     },
     "2026-12-30": {
       "repo_arch": 1,
@@ -272,14 +272,14 @@
       "repo_vkms": 0
     },
     "2026-12-31": {
-      "repo_arch": 1,
-      "repo_fedora": 3,
+      "repo_arch": 3,
+      "repo_fedora": 6,
       "repo_tumbleweed": 0,
-      "repo_apt": 2,
+      "repo_apt": 4,
       "repo_flatpak": 0,
-      "repo_monitorize": 5,
+      "repo_monitorize": 12,
       "repo_vkms": 1
     }
   },
-  "updated_at": "2026-12-31T14:22:42Z"
+  "updated_at": "2026-12-31T23:29:16Z"
 }
