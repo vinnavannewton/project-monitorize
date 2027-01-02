@@ -291,13 +291,13 @@
     },
     "2027-01-02": {
       "repo_arch": 1,
-      "repo_fedora": 2,
+      "repo_fedora": 4,
       "repo_tumbleweed": 0,
-      "repo_apt": 0,
+      "repo_apt": 1,
       "repo_flatpak": 0,
-      "repo_monitorize": 2,
-      "repo_vkms": 1
+      "repo_monitorize": 3,
+      "repo_vkms": 3
     }
   },
-  "updated_at": "2027-01-02T05:57:27Z"
+  "updated_at": "2027-01-02T13:32:02Z"
 }
